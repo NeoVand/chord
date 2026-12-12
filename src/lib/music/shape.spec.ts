@@ -36,6 +36,13 @@ describe('playing by shape', () => {
 		const second = revoice(first, analyze(first), forms[0], 2);
 		expect(second).toEqual([67, 72, 76]);
 		expect(revoice(second, analyze(second), forms[0], 0)).toEqual([60, 64, 67]);
+		expect(
+			voiceForm(
+				0,
+				forms.find((form) => form.id === 'add9')!,
+				1
+			)
+		).toEqual([52, 55, 60, 62]);
 		expect(revoice([72], analyze([72]), forms[6], 0)).toEqual([72, 76, 79, 83]);
 	});
 	it('moves one physical note through the octave boundary without changing other voices', () => {

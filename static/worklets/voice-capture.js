@@ -14,6 +14,9 @@ class VoiceCapture extends AudioWorkletProcessor {
 		this.buffers = Array.from({ length: this.count }, () => new Float32Array(this.size));
 		this.startFrame = 0;
 		this.port.onmessage = ({ data }) => {
+			// A manual recapture must finish even after every sample has faded.
+			// Keep the voice generation and any scheduled attacks intact.
+			if (data.type === 'wake') { this.silentFrames = 0; return; }
 			if (data.type !== 'voice' || data.slot < 0 || data.slot >= this.count) return;
 			// Keep earlier slot changes (especially a mute before a delayed note).
 			// An immediate Stop still cancels all scheduled attacks for this slot.

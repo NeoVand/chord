@@ -42,12 +42,13 @@ export function withOctave(name: string, midi: number) {
 }
 
 export function voiceForm(root: number, form: Form, inversion = 0) {
-	const notes = form.steps.map((step) => 48 + pitch(root) + step);
-	for (let i = 0; i < inversion % notes.length; i++) {
-		let raised = notes.shift()!;
-		while (raised <= notes.at(-1)!) raised += 12;
-		notes.push(raised);
-	}
+	const bass = form.steps[inversion % form.steps.length];
+	const notes = form.steps
+		.map((step) => {
+			while (step < bass) step += 12;
+			return 48 + pitch(root) + step;
+		})
+		.sort((a, b) => a - b);
 	if (notes.at(-1)! > 72) return notes.map((n) => n - 12);
 	return notes;
 }

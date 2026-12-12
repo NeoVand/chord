@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { StableCapture } from '../visualization/capture';
+import { FFT_SIZE } from '../harmony/spectrum';
 
-interface Chunk { startFrame: number; channels: Float32Array[]; voiceIds: (string | null)[]; frequencies: number[] }
+interface Chunk { startFrame: number; sampleRate: number; channels: Float32Array[]; voiceIds: (string | null)[]; frequencies: number[] }
 function captureHarness() {
 	const chunks: Chunk[] = [];
 	let Processor: new (options: object) => {
@@ -20,6 +22,7 @@ function captureHarness() {
 	const processor = new Processor!({ processorOptions: { blockSize: 128, voices: 3 } });
 	return {
 		chunks,
+		wake() { processor.port.onmessage({ data: { type: 'wake' } }); },
 		voice(slot: number, id: string | null, frame: number, version: number) {
 			processor.port.onmessage({ data: { type: 'voice', slot, id, frame, version, frequency: slot ? 660 : 440 } });
 		},
@@ -88,5 +91,38 @@ describe('per-voice audio capture', () => {
 		expect(lastSilent.startFrame).toBe(48000);
 		capture.process(401 * 128);
 		expect(capture.chunks.at(-1)!.startFrame).toBe(401 * 128);
+	});
+	it('finishes a manual recapture after the piano decays, keeping the last useful recording', () => {
+		const worklet = captureHarness();
+		const capture = new StableCapture(undefined, FFT_SIZE);
+		const state = { notes: [{ id: 'A4', midi: 69, label: 'A4', frequency: 440 }], mode: 'instrument' as const, active: true };
+		let block = 0;
+		const stream = (count: number, silent: boolean) => {
+			for (let i = 0; i < count; i++) worklet.process(128 * block++, silent);
+			for (const chunk of worklet.chunks.splice(0)) capture.history.push(chunk);
+			return capture.update(state);
+		};
+		worklet.voice(0, 'A4', 0, 1);
+		const saved = stream(180, false);
+		expect(saved?.peak).toBeGreaterThan(0);
+		stream(450, true);
+		capture.recapture();
+		stream(10, true);
+		expect(capture.status).toBe('capturing');
+		worklet.wake();
+		expect(stream(180, true)).toBe(saved);
+		expect(capture.status).toBe('ready');
+	});
+	it('opens each arpeggio channel at its exact attack frame, including mid-block starts', () => {
+		const capture = captureHarness();
+		capture.voice(0, 'C3', 17, 1);
+		capture.voice(1, 'E3', 17 + .31 * 48000, 2);
+		capture.voice(2, 'G3', 17 + .62 * 48000, 3);
+		for (let i = 0; i < 240; i++) capture.process(i * 128);
+		for (const [slot, id] of ['C3', 'E3', 'G3'].entries()) {
+			const first = capture.chunks.find((chunk) => chunk.voiceIds[slot] === id)!;
+			expect(first.startFrame).toBe(17 + slot * 14880);
+			expect(first.channels[slot][0]).toBe(first.startFrame + slot * 1000);
+		}
 	});
 });

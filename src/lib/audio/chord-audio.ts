@@ -206,6 +206,11 @@ export class ChordAudio {
 		this.#updateStatus();
 	}
 
+	/** Request another PCM window without replaying a decayed recording. */
+	wakeCapture(): void {
+		if (!this.#disposed) this.#capture?.port.postMessage({ type: 'wake' });
+	}
+
 	/** Editing a latched chord starts its notes together, including decayed samples. */
 	retriggerHeld(): void {
 		if (!this.#disposed && this.#held.size) this.#restart();
