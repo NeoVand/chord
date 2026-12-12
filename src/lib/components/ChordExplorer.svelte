@@ -65,7 +65,7 @@
 			onclick={() => (open = !open)}
 		>
 			<CircleFadingPlus size={18} strokeWidth={1.7} /><span
-				>Key · {tonic} {scale.id === 'minor' ? 'minor' : scale.label.toLowerCase()}</span
+				><b>Key · </b>{tonic} {scale.id === 'minor' ? 'minor' : scale.label.toLowerCase()}</span
 			><Icon name="chevron" size={15} />
 		</button>
 		{#if open}
@@ -192,6 +192,9 @@
 		color: #eee;
 		min-width: 145px;
 		justify-content: space-between;
+	}
+	.choose-key b {
+		font-weight: inherit;
 	}
 	.choose-key > span {
 		text-overflow: ellipsis;
@@ -388,8 +391,11 @@
 		.pads.intervals button span {
 			font-size: 12px;
 		}
+		.choose-key b {
+			display: none;
+		}
 		.choose-key > span {
-			max-width: 9ch;
+			max-width: 12ch;
 		}
 		.pads.intervals {
 			gap: 3px;

@@ -3,6 +3,8 @@ import { test, expect, type Page } from '@playwright/test';
 const harmonicCanvas = (page: Page) => page.locator('canvas[aria-label^="Interactive harmonic"]');
 async function open(page: Page) {
 	await page.goto('/');
+	await expect(page.locator('main[data-ready=true]')).toBeVisible();
+	await page.getByRole('tab', { name: 'Overtones', exact: true }).click();
 	await expect(harmonicCanvas(page)).toHaveAttribute('data-sample-source', 'preview', { timeout: 20_000 });
 	const volume = page.getByRole('slider', { name: 'Volume', exact: true });
 	if (await volume.isVisible()) await volume.fill('0');
@@ -18,7 +20,7 @@ test('measured harmonics, live tuning and a frozen selection stay coherent acros
 	await page.getByRole('button', { name: 'Play this chord', exact: true }).click();
 	await expect(harmonicCanvas(page)).toHaveAttribute('data-sample-source', 'captured');
 	await expect(harmonicCanvas(page)).toHaveAttribute('data-partial-count', '3');
-	await page.getByRole('button', { name: 'Instrument', exact: true }).click();
+	await page.getByRole('button', { name: 'Synth', exact: true }).click();
 	await expect(harmonicCanvas(page)).toHaveAttribute('data-sample-source', 'captured');
 	await expect.poll(async () => Number(await harmonicCanvas(page).getAttribute('data-partial-count'))).toBeGreaterThan(3);
 	await page.getByRole('slider', { name: 'Tune E3', exact: true }).fill('-13.7');
@@ -84,7 +86,8 @@ test('Tonnetz transformations preserve common voices and the editable progressio
 	await page.getByRole('button', { name: 'Play progression', exact: true }).click();
 	await page.getByRole('tab', { name: 'Overtones', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'F minor', exact: true })).toBeVisible({ timeout: 7000 });
-	await page.getByRole('group', { name: /Circle of fifths/ }).getByRole('button', { name: 'Play D major', exact: true }).click();
+	await page.getByRole('button', { name: /^Circle of fifths, key/ }).click();
+	await page.getByRole('group', { name: /^Circle of fifths/ }).getByRole('button', { name: 'Play D major', exact: true }).click();
 	await page.waitForTimeout(1600);
 	await expect(page.getByRole('heading', { name: 'D major', exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Stop all sound', exact: true }).click();

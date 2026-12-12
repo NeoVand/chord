@@ -1,79 +1,392 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { innerWidth } from 'svelte/reactivity/window';
 	import Icon from './Icon.svelte';
-	import { NOTE_COLORS, NOTE_NAMES, noteName } from '#lib/music/theory.ts';
-	import { atlasChord, identifyTriad, nearestVoicing, pitchClass, tonnetz, transformTriad, voicePaths, type AtlasChord, type LatticeNode, type LatticeTriangle } from '#lib/harmony/atlas.ts';
+	import { describe, keyName, voiceColor, withOctave } from '#lib/music/shape.ts';
+	import {
+		atlasChord, identifyTriad, nearestVoicing, pitchClass, tonnetz, transformTriad, voicePaths,
+		type AtlasChord, type LatticeNode, type LatticeTriangle
+	} from '#lib/harmony/atlas.ts';
 	import type { PlotNote } from '#lib/types.ts';
-	let { notes, title, root, stopToken, onplay, onstop }: {notes:readonly PlotNote[];title:string;root:number;stopToken:number;onplay:(notes:number[],label:string,sequence?:boolean)=>void;onstop:()=>void}=$props();
-	let previous=$state<number[]>([]);
-	let selectedStep=$state(0);
-	let progression=$state<AtlasChord[]>([atlasChord(0),atlasChord(9,'minor'),atlasChord(5),atlasChord(7)]);
-	let running=$state(false);
-	let sequenceToken=$state(-1);
-	const playing=$derived(running&&sequenceToken===stopToken);
-	let currentStep=$state(-1);
-	let tempo=$state(100);
-	let showPaths=$state(true);
-	let focused=$state('0:0');
-	let keyboardFocus=$state(false);
-	let latticeFocused=$state(false);
-	let viewportWidth=$state<number|undefined>();
-	const compact=$derived((viewportWidth??1200)<=700);
-	let timer:ReturnType<typeof setTimeout>|undefined;
-	const lattice=$derived(tonnetz(root));
-	const midi=$derived(notes.map((note)=>note.midi));
-	const chord=$derived(identifyTriad(midi));
-	const paths=$derived(voicePaths(previous,midi));
-	const previousChord=$derived(identifyTriad(previous));
-	const shared=$derived(paths.filter((path)=>path.common).length);
-	const activeTriangle=$derived(lattice.triangles.filter((triangle)=>triangle.chord.root===chord?.root&&triangle.chord.quality===chord?.quality).sort((a,b)=>Math.hypot(center(a).x-400,center(a).y-250)-Math.hypot(center(b).x-400,center(b).y-250))[0]);
-	const chartCenter=$derived(latticeFocused&&keyboardFocus?(lattice.nodes.find((node)=>node.id===focused)??{x:400,y:250}):activeTriangle?center(activeTriangle):{x:400,y:250});
-	function center(triangle:LatticeTriangle){return {x:triangle.nodes.reduce((sum,node)=>sum+node.x,0)/3,y:triangle.nodes.reduce((sum,node)=>sum+node.y,0)/3};}
-	function points(triangle:LatticeTriangle){return triangle.nodes.map((node)=>`${node.x},${node.y}`).join(' ');}
-	function audition(next:AtlasChord,sequence=false){previous=[...midi];const voicing=nearestVoicing(midi,next.notes);onplay(voicing,`${NOTE_NAMES[next.root]} ${next.quality}`,sequence);}
-	function playNode(node:LatticeNode,event:MouseEvent){previous=[...midi];onplay([48+node.pitch],noteName(48+node.pitch));if(event.detail>0)(event.currentTarget as SVGElement).blur();}
-	function playTriangle(triangle:LatticeTriangle,event:MouseEvent){audition(triangle.chord);if(event.detail>0)(event.currentTarget as SVGElement).blur();}
-	function navigate(event:KeyboardEvent,node:LatticeNode){
-		if(event.key==='Enter'||event.key===' '){event.preventDefault();if(!event.repeat){previous=[...midi];onplay([48+node.pitch],noteName(48+node.pitch));}return;}
-		const shift=event.key==='ArrowRight'?[1,0]:event.key==='ArrowLeft'?[-1,0]:event.key==='ArrowUp'?[0,1]:event.key==='ArrowDown'?[0,-1]:null;
-		if(!shift)return;event.preventDefault();keyboardFocus=true;
-		const target=lattice.nodes.find((item)=>item.q===node.q+shift[0]&&item.r===node.r+shift[1]);if(target){focused=target.id;(event.currentTarget as SVGElement).ownerSVGElement?.querySelector<SVGElement>(`[data-node="${target.id}"]`)?.focus();}
+
+	let { notes, title, root, stopToken, onplay, onstop }: {
+		notes: readonly PlotNote[];
+		title: string;
+		root: number;
+		stopToken: number;
+		onplay: (notes: number[], label: string, sequence?: boolean) => void;
+		onstop: () => void;
+	} = $props();
+
+	const transformations = [
+		{ id: 'parallel', name: 'Parallel' },
+		{ id: 'relative', name: 'Relative' },
+		{ id: 'leading', name: 'Leading-tone' }
+	] as const;
+	let previous = $state<number[]>([]);
+	let destination = $state<number[]>([]);
+	let selectedStep = $state(0);
+	let progression = $state<AtlasChord[]>([atlasChord(0), atlasChord(9, 'minor'), atlasChord(5), atlasChord(7)]);
+	let running = $state(false);
+	let sequenceToken = $state(-1);
+	let currentStep = $state(-1);
+	let tempo = $state(100);
+	let showPaths = $state(true);
+	let focused = $state('0:0');
+	let focusedTriad = $state<string | null>(null);
+	let keyboardFocus = $state(false);
+	let latticeFocused = $state(false);
+	let hovered = $state<string | null>(null);
+	let selectedCell = $state<string | null>(null);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const compact = $derived((innerWidth.current ?? 1200) <= 880);
+	const playing = $derived(running && sequenceToken === stopToken);
+	const lattice = $derived(tonnetz(root));
+	const midi = $derived(notes.map((note) => note.midi));
+	const chord = $derived(identifyTriad(midi));
+	const previousChord = $derived(identifyTriad(previous));
+	const previousName = $derived(describe(previous, root));
+	const currentName = $derived(describe(midi, root));
+	const paths = $derived(voicePaths(previous, midi));
+	const shared = $derived(paths.filter((path) => path.common).length);
+	const comparable = $derived(previous.length === 3 && midi.length === 3 &&
+		midi.every((note, i) => note === destination[i]));
+	const activeTriangle = $derived.by(() => {
+		const choices = lattice.triangles.filter((t) => t.chord.root === chord?.root && t.chord.quality === chord.quality);
+		const clicked = choices.find((t) => t.id === selectedCell);
+		return clicked ?? choices.sort((a, b) => distance(a) - distance(b))[0];
+	});
+	const focusedTriangle = $derived(keyboardFocus && latticeFocused
+		? lattice.triangles.find((t) => t.id === focusedTriad) : undefined);
+	const hoveredTriangle = $derived(focusedTriangle ?? lattice.triangles.find((t) => t.id === hovered));
+	const chartCenter = $derived(latticeFocused && keyboardFocus
+		? focusedTriangle ? center(focusedTriangle) : (lattice.nodes.find((node) => node.id === focused) ?? { x: 400, y: 250 })
+		: activeTriangle ? center(activeTriangle) : { x: 400, y: 250 });
+
+	function name(item: AtlasChord) {
+		return keyName(item.root) + (item.quality === 'minor' ? 'm' : '');
 	}
-	function stopSequence(){clearTimeout(timer);running=false;currentStep=-1;}
-	function playSequence(){stopSequence();sequenceToken=stopToken;running=true;let step=0;const token=stopToken;
-		const next=()=>{if(token!==stopToken){stopSequence();return;}if(step>=progression.length){stopSequence();onstop();return;}currentStep=step;selectedStep=step;audition(progression[step],true);step++;timer=setTimeout(next,240000/tempo);};next();
+	function center(triangle: LatticeTriangle) {
+		const [a, b, c] = triangle.nodes;
+		return { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3 };
 	}
-	function replaceStep(){if(chord)progression=progression.map((step,i)=>i===selectedStep?{...chord,notes:[...midi]}:step);}
+	function distance(triangle: LatticeTriangle) {
+		const { x, y } = center(triangle);
+		return Math.hypot(x - 400, y - 250);
+	}
+	function points(triangle: LatticeTriangle) {
+		return triangle.nodes.map((node) => `${node.x},${node.y}`).join(' ');
+	}
+	function audition(next: AtlasChord, sequence = false, cell: string | null = null) {
+		selectedCell = cell;
+		previous = [...midi];
+		destination = nearestVoicing(midi, next.notes);
+		onplay([...destination], `${keyName(next.root)} ${next.quality}`, sequence);
+	}
+	function playNode(node: LatticeNode) {
+		previous = [];
+		selectedCell = null;
+		onplay([48 + node.pitch], withOctave(keyName(node.pitch), 48 + node.pitch));
+	}
+	function navigateTriad(event: KeyboardEvent, triangle: LatticeTriangle) {
+		if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			if (!event.repeat) audition(triangle.chord, false, triangle.id);
+			return;
+		}
+		const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+		if (!horizontal && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+		event.preventDefault();
+		keyboardFocus = true;
+		// Follow the closest triangle in the requested direction. Horizontal
+		// moves cross a diagonal edge and vertical moves cross a horizontal one.
+		const origin = center(triangle);
+		const direction = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
+		const target = lattice.triangles.filter((candidate) => {
+			const { x, y } = center(candidate);
+			return horizontal ? (x - origin.x) * direction > 1 && Math.abs(y - origin.y) < 40
+				: (y - origin.y) * direction > 1 && Math.abs(x - origin.x) < 1;
+		}).sort((a, b) => {
+			const from = center(a), to = center(b);
+			return Math.hypot(from.x - origin.x, from.y - origin.y) - Math.hypot(to.x - origin.x, to.y - origin.y);
+		})[0];
+		if (!target) return;
+		(event.currentTarget as SVGElement).ownerSVGElement?.querySelector<SVGElement>(`[data-triad="${target.id}"]`)?.focus();
+	}
+	function navigate(event: KeyboardEvent, node: LatticeNode) {
+		if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			if (!event.repeat) playNode(node);
+			return;
+		}
+		const shift = event.key === 'ArrowRight' ? [1, 0] : event.key === 'ArrowLeft' ? [-1, 0]
+			: event.key === 'ArrowUp' ? [0, 1] : event.key === 'ArrowDown' ? [0, -1] : null;
+		if (!shift) return;
+		event.preventDefault();
+		keyboardFocus = true;
+		const target = lattice.nodes.find((item) => item.q === node.q + shift[0] && item.r === node.r + shift[1]);
+		if (!target) return;
+		focused = target.id;
+		(event.currentTarget as SVGElement).ownerSVGElement?.querySelector<SVGElement>(`[data-node="${target.id}"]`)?.focus();
+	}
+	function stopSequence() {
+		clearTimeout(timer);
+		running = false;
+		currentStep = -1;
+	}
+	function playSequence() {
+		stopSequence();
+		sequenceToken = stopToken;
+		running = true;
+		let step = 0;
+		let deadline = performance.now();
+		const token = stopToken;
+		const next = () => {
+			if (token !== stopToken) { stopSequence(); return; }
+			if (step >= progression.length) { stopSequence(); onstop(); return; }
+			currentStep = selectedStep = step;
+			audition(progression[step++], true);
+			// Schedule against a common timeline so drawing or audio work doesn't accumulate drift.
+			deadline += 240000 / tempo;
+			timer = setTimeout(next, Math.max(0, deadline - performance.now()));
+		};
+		next();
+	}
+	function replaceStep() {
+		if (!chord) return;
+		progression[selectedStep] = { ...chord, notes: [...midi] };
+	}
+	function moveLabel(next: AtlasChord) {
+		const to = nearestVoicing(midi, next.notes);
+		const move = voicePaths(midi, to).find((p) => !p.common);
+		if (!move) return name(next);
+		const after = describe(to, root);
+		return `${currentName.labelFor(move.from)} → ${after.labelFor(move.to)}`;
+	}
 	onDestroy(stopSequence);
 </script>
-<svelte:window bind:innerWidth={viewportWidth} onpointerdown={()=>keyboardFocus=false} onkeydown={(event)=>{if(event.key==='Tab')keyboardFocus=true;}} />
+
+<svelte:window onpointerdown={() => keyboardFocus = false} onkeydown={(event) => { if (event.key === 'Tab') keyboardFocus = true; }} />
+
 <div class="atlas-view">
 	<div class="atlas-main">
-		<div class="atlas-heading"><h1>{title}</h1><p>Follow the notes a chord leaves in place.</p></div>
-		<svg class={['tonnetz',keyboardFocus&&'keyboard-focus']} viewBox={compact?`${chartCenter.x-225} ${chartCenter.y-175} 450 350`:'0 0 800 500'} onfocusin={()=>latticeFocused=true} onfocusout={(event)=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))latticeFocused=false;}} role="group" aria-label="Playable Tonnetz. Horizontal neighbors are fifths; diagonal neighbors are thirds. Select a triangle to play a triad.">
-			<defs><radialGradient id="atlas-fade"><stop offset="0" stop-color="white"/><stop offset=".75" stop-color="white"/><stop offset="1" stop-color="#666"/></radialGradient><mask id="atlas-mask"><rect width="800" height="500" fill="url(#atlas-fade)"/></mask><linearGradient id="active-triangle"><stop stop-color="#77dbea" stop-opacity=".15"/><stop offset="1" stop-color="#b3a2f4" stop-opacity=".12"/></linearGradient></defs>
-			<g mask="url(#atlas-mask)">{#each lattice.triangles as triangle (triangle.id)}{@const selected=triangle.id===activeTriangle?.id}<polygon points={points(triangle)} class={['triad',selected&&'selected']} role="button" tabindex={selected?0:-1} aria-label={`Play ${NOTE_NAMES[triangle.chord.root]} ${triangle.chord.quality} triad`} aria-pressed={selected} onclick={(event)=>playTriangle(triangle,event)} onkeydown={(event)=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();if(!event.repeat)audition(triangle.chord);}}} />{/each}</g>
-			{#if activeTriangle}{#each activeTriangle.nodes as node,i (node.id)}{@const next=activeTriangle.nodes[(i+1)%3]}<line class="active-edge" x1={node.x} y1={node.y} x2={next.x} y2={next.y} stroke={NOTE_COLORS[i]} />{/each}{/if}
-			{#each lattice.nodes as node (node.id)}{@const active=activeTriangle?.nodes.some((item)=>item.id===node.id)??false}{@const index=Math.max(0,notes.findIndex((note)=>pitchClass(note.midi)===node.pitch))}<g role="button" tabindex={node.id===focused?0:-1} data-node={node.id} aria-label={`Play ${NOTE_NAMES[node.pitch]}`} class={['node',active&&'active']} style:--note-color={NOTE_COLORS[index%3]} onclick={(event)=>playNode(node,event)} onkeydown={(event)=>navigate(event,node)}><circle cx={node.x} cy={node.y} r={compact?(active?27:25):(active?24:21)}/><text x={node.x} y={node.y+5} text-anchor="middle" aria-hidden="true">{NOTE_NAMES[node.pitch]}</text></g>{/each}
+		<header>
+			<h1>{title}</h1>
+			<p>{hoveredTriangle ? `Play ${keyName(hoveredTriangle.chord.root)} ${hoveredTriangle.chord.quality}` : 'Play a dot for one note or a triangle for all three.'}</p>
+		</header>
+		<svg class={['tonnetz', keyboardFocus && 'keyboard-focus']}
+			viewBox={compact ? `${chartCenter.x - 236} ${chartCenter.y - 172} 472 344` : '0 48 800 404'}
+			onfocusin={() => latticeFocused = true}
+			onfocusout={(event) => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) latticeFocused = false; }}
+			role="group" aria-label="Playable Tonnetz. Horizontal neighbors are fifths, diagonal neighbors are thirds. Select a triangle to play a triad.">
+			<defs>
+				<linearGradient id="active-triangle" x1="0" x2="1" y1="0" y2="1">
+					<stop stop-color={voiceColor(0)} stop-opacity=".29" />
+					<stop offset="1" stop-color={voiceColor(2)} stop-opacity=".24" />
+				</linearGradient>
+			</defs>
+			{#each lattice.triangles as triangle (triangle.id)}
+				{@const selected = triangle.id === activeTriangle?.id}
+				<polygon points={points(triangle)} class={['triad', selected && 'selected']} role="button" data-triad={triangle.id}
+					tabindex={triangle.id === (focusedTriangle?.id ?? activeTriangle?.id ?? 'major:0:0') ? 0 : -1}
+					onfocus={() => focusedTriad = triangle.id} onblur={() => focusedTriad = null}
+					aria-label={`Play ${keyName(triangle.chord.root)} ${triangle.chord.quality} triad`}
+					aria-pressed={selected}
+					onpointerenter={(event) => { if (event.pointerType === 'mouse') hovered = triangle.id; }}
+					onpointerleave={() => hovered = null}
+					onclick={(event) => {
+						audition(triangle.chord, false, triangle.id);
+						if (event.detail > 0) event.currentTarget.blur();
+					}}
+					onkeydown={(event) => navigateTriad(event, triangle)} />
+			{/each}
+			{#if activeTriangle}
+				{#each activeTriangle.nodes as node, i (node.id)}
+					{@const next = activeTriangle.nodes[(i + 1) % 3]}
+					<line class="active-edge" x1={node.x} y1={node.y} x2={next.x} y2={next.y} stroke={voiceColor(i)} />
+				{/each}
+			{/if}
+			{#each lattice.nodes as node (node.id)}
+				{@const index = notes.findIndex((note) => pitchClass(note.midi) === node.pitch)}
+				{@const active = activeTriangle ? activeTriangle.nodes.some((item) => item.id === node.id) : index >= 0}
+				{@const highlighted = hoveredTriangle?.nodes.some((item) => item.id === node.id)}
+				<g role="button" tabindex={node.id === focused ? 0 : -1} data-node={node.id}
+					aria-label={`Play ${keyName(node.pitch)}`} class={['node', active && 'active', highlighted && 'highlighted']}
+					style:--note-color={voiceColor(Math.max(0, index))}
+					onclick={(event) => { playNode(node); if (event.detail > 0) event.currentTarget.blur(); }}
+					onkeydown={(event) => navigate(event, node)}>
+					<circle cx={node.x} cy={node.y} r={active ? 25 : 22} />
+					<text x={node.x} y={node.y + 5} text-anchor="middle" aria-hidden="true">{keyName(node.pitch)}</text>
+				</g>
+			{/each}
 		</svg>
-		<div class="lattice-caption"><span>Fifths across · Thirds diagonally</span><span>Click a note or a triangle</span></div>
-		<div class="transforms" aria-label="Chord transformations"><span>Move one voice</span>{#each [{id:'parallel',name:'Parallel',hint:'Change the third'},{id:'relative',name:'Relative',hint:'Keep two common tones'},{id:'leading',name:'Leading-tone',hint:'Move by one semitone'}] as item (item.id)}<button type="button" disabled={!chord} title={item.hint} onclick={(event)=>{if(chord)audition(transformTriad(chord,item.id as 'parallel'|'relative'|'leading'));if(event.detail>0)event.currentTarget.blur();}}>{item.name}{#if chord}<small>{transformTriad(chord,item.id as 'parallel'|'relative'|'leading').label}</small>{/if}</button>{/each}</div>
-		{#if !chord}<p class="triad-hint">Choose a major or minor triangle to explore its transformations.</p>{/if}
+		<div class="transforms" role="group" aria-label="Chord transformations">
+			<span>{chord ? 'Move one note' : 'Select a triangle'}</span>
+			{#each transformations as item (item.id)}
+				{@const next = chord && transformTriad(chord, item.id)}
+				<button type="button" disabled={!next} onclick={() => { if (next) audition(next); }}>
+					<span>{item.name} {#if next}<b>{name(next)}</b>{/if}</span>
+					{#if next}<small>{moveLabel(next)}</small>{/if}
+				</button>
+			{/each}
+		</div>
 	</div>
-	<aside class="atlas-inspector" aria-label="Chord relationships and progression">
-		<h2>{previousChord&&chord?`${previousChord.label} → ${chord.label}`:'Between chords'}</h2>
-		{#if previous.length===3&&midi.length===3}<p class="shared"><span class="shared-dots"><i></i><i></i></span>{shared} {shared===1?'shared note':'shared notes'}</p>{:else}<p class="intro">Choose a triangle. Move to its neighbors and hear the notes they share.</p>{/if}
-		<div class="progression-heading"><h3>Progression</h3><span>4 steps</span></div>
-		<div class="progression" aria-label="Four-step progression">{#each progression as step,i (i)}<button type="button" class={['progression-step',selectedStep===i&&'selected',playing&&currentStep===i&&'playing']} aria-label={`Progression step ${i+1}: ${step.label}`} aria-pressed={selectedStep===i} onclick={()=>{selectedStep=i;audition(step);}}><small>{i+1}</small>{step.label}</button>{/each}</div>
-		<div class="progression-edit"><button type="button" disabled={!chord||playing} onclick={replaceStep}>Use current chord in step {selectedStep+1}</button></div>
-		<div class="progression-transport"><button type="button" class="play-progression" aria-label={playing?'Stop progression':'Play progression'} onclick={()=>{if(playing){stopSequence();onstop();}else playSequence();}}><Icon name={playing?'stop':'play'} size={13}/>{playing?'Stop':'Play progression'}</button><label><input type="number" aria-label="Progression tempo" min="40" max="200" step="1" value={tempo} onchange={(event)=>tempo=Math.max(40,Math.min(200,Number(event.currentTarget.value)||100))}/><span>BPM</span></label></div>
-		<p class="progression-note">Four beats per chord. Playing a key or choosing another chord stops the sequence.</p>
-		<div class="paths-heading"><h3>Voice leading</h3><button type="button" aria-pressed={showPaths} onclick={()=>showPaths=!showPaths}>{showPaths?'Hide':'Show'} paths</button></div>
-		{#if showPaths&&previous.length===3&&midi.length===3}<div class="voice-paths">{#each paths as path,i (i)}<div class="voice-path" style:--voice-color={NOTE_COLORS[i]}><span>{noteName(path.from)}</span><svg viewBox="0 0 100 32" aria-hidden="true"><line x1="5" y1="16" x2="95" y2={16-Math.max(-12,Math.min(12,path.semitones))} stroke="currentColor"/><circle cx="5" cy="16" r="2.5" fill="currentColor"/><circle cx="95" cy={16-Math.max(-12,Math.min(12,path.semitones))} r="2.5" fill="currentColor"/></svg><span>{noteName(path.to)}</span><small>{path.semitones>0?'+':''}{path.semitones}</small></div>{/each}</div><p class="path-note">Semitones, with octave placement shown.</p>{:else if showPaths}<p class="intro">Move between two triads to see each voice’s path.</p>{/if}
+	<aside class="inspector atlas-inspector" aria-label="Chord relationships and progression">
+		<div class="relationship">
+			<h2>{comparable && previousChord && chord ? `${name(previousChord)} → ${name(chord)}` : 'Between chords'}</h2>
+			{#if comparable}<span class="shared">{shared} {shared === 1 ? 'shared note' : 'shared notes'}</span>{/if}
+		</div>
+		{#if !comparable}
+			<p>Move across an edge to keep two notes. The third moves to the opposite corner.</p>
+		{/if}
+		<div class="section">
+			<div class="row"><h3>Progression</h3><span>4 beats each</span></div>
+			<div class="progression" aria-label="Four-step progression">
+				{#each progression as step, i (i)}
+					<button type="button" class={['progression-step', playing && currentStep === i && 'playing']}
+						aria-label={`Progression step ${i + 1}: ${name(step)}`} aria-pressed={selectedStep === i}
+						onclick={() => { selectedStep = i; audition(step); }}>
+						<small>{i + 1}</small>{name(step)}
+					</button>
+				{/each}
+			</div>
+			<button type="button" class="replace" disabled={!chord || playing} onclick={replaceStep}>Use current chord in step {selectedStep + 1}</button>
+			<div class="progression-transport">
+				<button type="button" class="play-progression" aria-label={playing ? 'Stop progression' : 'Play progression'}
+					onclick={() => { if (playing) { stopSequence(); onstop(); } else playSequence(); }}>
+					<Icon name={playing ? 'stop' : 'play'} size={14}/>{playing ? 'Stop progression' : 'Play progression'}
+				</button>
+				<label><input type="number" aria-label="Progression tempo" min="40" max="200" step="1" value={tempo}
+					onchange={(event) => tempo = Math.max(40, Math.min(200, Number(event.currentTarget.value) || 100))}/> BPM</label>
+			</div>
+		</div>
+		<div class="section">
+			<div class="row"><h3>Voice leading</h3><button type="button" aria-pressed={showPaths} onclick={() => showPaths = !showPaths}>{showPaths ? 'Hide' : 'Show'} paths</button></div>
+			{#if showPaths && comparable}
+				<div class="voice-paths">
+					{#each paths as path, i (i)}
+						{@const y = 15 - Math.max(-12, Math.min(12, path.semitones * 4))}
+						<div class="voice-path" style:color={voiceColor(i)}>
+							<span>{withOctave(previousName.labelFor(path.from), path.from)}</span>
+							<svg viewBox="0 0 100 30" aria-hidden="true">
+								<path d={`M 4 15 C 46 15 54 ${y} 96 ${y}`} stroke="currentColor" fill="none" stroke-width="1.5" />
+								<circle cx="4" cy="15" r="2.5" fill="currentColor" />
+								<circle cx="96" cy={y} r="2.5" fill="currentColor" />
+							</svg>
+							<span>{withOctave(currentName.labelFor(path.to), path.to)}</span>
+							<small>{path.common ? 'Same' : (path.semitones > 0 ? '+' : '') + path.semitones}</small>
+						</div>
+					{/each}
+				</div>
+				<p>Changes are in semitones.</p>
+			{:else if showPaths}
+				<p>Choose another triangle to see which notes move and which stay.</p>
+			{/if}
+		</div>
 	</aside>
 </div>
+
 <style>
-	.atlas-view{height:100%;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 258px;background:#000}.atlas-main{display:flex;flex-direction:column;min-height:450px;min-width:0;position:relative;overflow:hidden}.atlas-heading{position:absolute;left:27px;top:26px;z-index:2;pointer-events:none}.atlas-heading h1{font-size:29px;letter-spacing:-1px;font-weight:450;margin:0}.atlas-heading p{font-size:11px;color:#a3a3a3;margin:8px 0 0}.tonnetz{display:block;width:100%;height:100%;min-height:300px;flex:1;padding-top:65px}.triad{fill:transparent;stroke:#262626;stroke-width:1;cursor:pointer;outline:none}.triad:hover{fill:#ffffff0c;stroke:#777}.triad.selected{fill:url(#active-triangle);stroke:#9bbfc9}.triad:focus{outline:none}.keyboard-focus .triad:focus{stroke:#fff;stroke-width:2}.active-edge{stroke-width:2;pointer-events:none;filter:drop-shadow(0 0 4px #77dbea50)}.node{cursor:pointer;outline:none}.node circle{fill:#101010;stroke:#424242;stroke-width:1}.node text{fill:#c0c0c0;font-size:14px;font-weight:450;pointer-events:none;user-select:none}.node:hover circle{stroke:#ddd;fill:#252525}.node.active circle{stroke:var(--note-color);fill:color-mix(in srgb,var(--note-color) 14%,#111);filter:drop-shadow(0 0 7px color-mix(in srgb,var(--note-color) 45%,transparent));stroke-width:1.8}.node.active text{fill:#f4f4f4}.keyboard-focus .node:focus circle{stroke:#fff;stroke-width:3}.lattice-caption{display:flex;justify-content:space-between;padding:0 23px 15px;color:#777;font-size:10px;gap:10px}.transforms{display:flex;align-items:center;justify-content:center;gap:8px;padding:14px 19px;border-top:1px solid #2b2b2b;background:#0b0b0b}.transforms>span{color:#888;font-size:10px;margin-right:5px}.transforms button{border:1px solid #3a3a3a;background:#1d1d1d;color:#d8d8d8;border-radius:5px;font-size:11px;display:flex;gap:9px;align-items:center;padding:10px 12px;white-space:nowrap}.transforms button:hover:not(:disabled){background:#303030}.transforms button small{color:var(--cyan);font-size:11px}.triad-hint{margin:0;background:#0b0b0b;padding:0 20px 13px;color:#888;font-size:10px;text-align:center}.atlas-inspector{padding:27px 21px;min-height:0;overflow:auto;scrollbar-width:thin;background:#0b0b0b;border-left:1px solid #303030}.atlas-inspector h2{font-size:26px;letter-spacing:-.7px;font-weight:450;margin:0 0 16px}.shared{display:flex;align-items:center;gap:9px;font-size:12px;color:#c7c7c7;margin:0 0 28px}.shared-dots{display:flex}.shared-dots i{width:11px;height:11px;border-radius:50%;background:var(--cyan)}.shared-dots i+i{background:var(--iris);margin-left:-3px}.intro{color:#999;font-size:11px;line-height:1.7;margin:0 0 27px}.progression-heading,.paths-heading{display:flex;justify-content:space-between;align-items:center;border-top:1px solid #303030;padding-top:23px;margin-bottom:16px}.progression-heading h3,.paths-heading h3{font-size:13px;font-weight:450;margin:0}.progression-heading>span{color:#777;font-size:10px}.progression{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.progression-step{display:flex;flex-direction:column;align-items:center;gap:6px;min-height:59px;justify-content:center;border:1px solid #3d3d3d;background:#1a1a1a;color:#d5d5d5;font-size:15px;border-radius:5px}.progression-step small{font-size:9px;color:#777}.progression-step.selected{border-color:#777;background:#252525}.progression-step.playing{border-color:var(--cyan);color:var(--cyan);background:#142327}.progression-edit>button{background:none;border:0;padding:12px 0 15px;color:#a8a8a8;font-size:10px;text-decoration:underline;text-decoration-color:#555;text-underline-offset:3px}.progression-transport{display:flex;justify-content:space-between;gap:8px;align-items:center}.play-progression{display:flex;align-items:center;justify-content:center;gap:6px;background:#232323;border:1px solid #444;color:#ddd;border-radius:4px;padding:9px 10px;font-size:10px;white-space:nowrap}.progression-transport label{display:flex;align-items:center;gap:4px;color:#777;font-size:9px}.progression-transport input{width:40px;background:none;border:0;border-bottom:1px solid #454545;color:#ccc;font-size:11px;padding:5px 0;text-align:center;appearance:textfield}.progression-transport input::-webkit-inner-spin-button{appearance:none}.progression-note,.path-note{color:#777;font-size:10px;line-height:1.7;margin:14px 0 23px}.paths-heading button{font-size:10px;border:0;background:none;color:#a2a2a2;padding:4px 0}.voice-path{display:flex;align-items:center;gap:5px;color:var(--voice-color);font-size:11px}.voice-path svg{width:90px;flex:1;height:36px}.voice-path small{color:#999;width:18px;text-align:right;font-size:10px}.path-note{margin-top:11px}
-	@media(max-width:1250px){.atlas-view{grid-template-columns:minmax(0,1fr) 225px}.atlas-inspector{padding:24px 17px}.transforms{gap:6px;padding:13px 10px}.transforms>span{display:none}.transforms button{padding:9px;font-size:10px;gap:6px}}
-	@media(max-width:700px){.atlas-view{display:flex;flex-direction:column;height:auto}.atlas-main{min-height:450px;height:58vh;max-height:600px}.atlas-heading{left:20px;top:22px}.atlas-heading h1{font-size:26px}.tonnetz{padding-top:70px;min-height:300px}.node text{font-size:17px}.atlas-inspector{border-left:0;border-top:1px solid #303030;padding:23px 22px;overflow:visible}.lattice-caption{font-size:9px;padding:0 15px 13px}.transforms{padding:12px 10px}.transforms button{min-height:38px}.progression{gap:10px}.progression-step{min-height:65px}.voice-path svg{height:45px}.progression-transport input{width:55px;font-size:13px}.play-progression{font-size:11px;min-height:36px}.progression-note{max-width:270px}.progression-edit>button{min-height:42px}.triad-hint{font-size:9px}}
+	.atlas-view {
+		--gutter: clamp(16px, 3vw, 56px);
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) clamp(296px, 25vw, 380px);
+		height: 100%;
+		min-height: 0;
+		background: #000;
+		color: #efefef;
+	}
+	.inspector {
+		min-width: 0;
+		min-height: 0;
+		overflow-y: auto;
+		background: #0b0b0b;
+		border-left: 1px solid #282828;
+		padding: clamp(20px, 3dvh, 34px) clamp(18px, 2vw, 32px);
+		scrollbar-width: thin;
+		scrollbar-color: #484848 transparent;
+	}
+	.inspector h2 { font-size: 20px; font-weight: 550; line-height: 1.3; letter-spacing: -.5px; margin: 0; }
+	.inspector p { color: #aaa; font-size: 12px; line-height: 1.55; margin: 10px 0 0; }
+	.section { border-top: 1px solid #2b2b2b; margin-top: 18px; padding-top: 18px; }
+	.atlas-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+	header { padding: clamp(18px, 3dvh, 32px) var(--gutter) 0; }
+	h1 { margin: 0; font-size: clamp(24px, 2.6vw, 42px); font-weight: 550; line-height: 1.12; letter-spacing: -.045em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+	header p { margin: 8px 0 0; color: #b5b5b5; font-size: 13px; }
+	.tonnetz { display: block; width: 100%; min-height: 0; flex: 1; margin-block: 4px 10px; user-select: none; }
+	.triad, .node { outline: none; cursor: pointer; }
+	.triad { fill: transparent; stroke: #383838; stroke-width: 1.2; }
+	.triad.selected { fill: url(#active-triangle); }
+	.triad:hover { fill: #fff1; stroke: #999; }
+	.active-edge { pointer-events: none; stroke-width: 2; }
+	.node circle { fill: #121212; stroke: #434343; stroke-width: 1.2; }
+	.node text { fill: #d5d5d5; font-size: 16px; font-weight: 600; pointer-events: none; }
+	.node.highlighted circle, .node:hover circle { fill: #333; stroke: #bababa; }
+	.node.active circle { fill: var(--note-color); stroke: var(--note-color); filter: drop-shadow(0 0 13px color-mix(in srgb, var(--note-color) 29%, transparent)); }
+	.node.active text { fill: #101010; font-weight: 750; }
+	.keyboard-focus .node:focus circle, .keyboard-focus .triad:focus { stroke: white; stroke-width: 3; }
+	.transforms {
+		display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px var(--gutter);
+		border-top: 1px solid #252525; background: #090909; font-size: 12px; color: #b5b5b5;
+	}
+	.transforms > span { margin-right: 8px; }
+	button { background: none; color: #ccc; font-size: 12px; border: 0; padding: 0; }
+	.transforms button {
+		display: flex; align-items: center; justify-content: center; gap: 16px; min-height: 40px;
+		border: 1px solid #333; border-radius: 8px; padding: 6px 14px; background: #171717; color: white; font-weight: 550;
+	}
+	.transforms button:hover:not(:disabled), .progression-step:hover { background: #292929; border-color: #555; }
+	.transforms b { margin-left: 3px; color: var(--cyan); }
+	.transforms small { color: #bbb; font-size: 12px; white-space: nowrap; }
+	.relationship, .row, .progression-transport, .play-progression, .voice-path, label { display: flex; align-items: center; }
+	.relationship, .row, .progression-transport { justify-content: space-between; gap: 8px; }
+	.shared { color: var(--cyan); font-size: 12px; }
+	.row h3 { font-size: 15px; margin: 0; font-weight: 600; }
+	.row > span, .row button { font-size: 12px; color: #aaa; }
+	.row button { min-height: 30px; }
+	.progression { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+	.progression-step {
+		display: grid; place-content: center; gap: 2px; border: 1px solid #373737; background: #181818;
+		border-radius: 8px; color: #f0f0f0; font-weight: 650; min-height: 56px; font-size: 16px;
+	}
+	.progression-step small { font-weight: 500; font-size: 11px; color: #aaa; }
+	.progression-step[aria-pressed=true] { background: #262626; border-color: #777; }
+	.progression-step.playing { color: var(--cyan); border-color: var(--cyan); background: #65edcb11; }
+	.replace { min-height: 38px; text-decoration: underline; text-decoration-color: #777; text-underline-offset: 3px; }
+	.replace:hover, .row button:hover { color: white; }
+	.progression-transport { margin-top: 5px; }
+	.play-progression { justify-content: center; gap: 7px; min-height: 38px; padding-inline: 12px; color: #101010; font-weight: 700; border-radius: 8px; background: #efefef; }
+	.play-progression :global(svg) { fill: currentColor; }
+	label { gap: 6px; font-size: 12px; color: #bbb; }
+	input { background: #191919; border: 1px solid #343434; border-radius: 6px; padding: 0 5px; min-height: 36px; width: 51px; color: white; font-size: 13px; text-align: center; appearance: textfield; }
+	input::-webkit-inner-spin-button { appearance: none; }
+	.voice-paths { margin-top: 5px; }
+	.voice-path { gap: 10px; font-size: 13px; }
+	.voice-path span { min-width: 36px; }
+	.voice-path svg { height: 31px; flex: 1; }
+	.voice-path small { color: #ccc; width: 39px; text-align: right; font-size: 12px; }
+	@media (max-width: 700px) {
+		.inspector { border-left: none; border-top: 1px solid #292929; padding: 16px var(--gutter); }
+		.inspector h2 { font-size: 18px; }
+		.section { margin-top: 12px; padding-top: 12px; }
+	}
+	@media (max-width: 1180px) {
+		.transforms > span { display: none; }
+		.transforms button { flex-direction: column; gap: 2px; flex: 1; min-width: 0; white-space: nowrap; }
+	}
+	@media (max-width: 880px) {
+		.transforms { padding-inline: 12px; gap: 6px; }
+		.transforms button { padding-inline: 5px; }
+		.tonnetz { margin-block: 8px; }
+	}
+	@media (max-width: 700px) {
+		.atlas-view { display: block; height: auto; }
+		.tonnetz { height: clamp(235px, 65vw, 320px); flex: none; }
+		.transforms { gap: 5px; padding: 8px; }
+		.transforms button { white-space: normal; padding: 6px 2px; min-height: 58px; }
+		.transforms button > span { line-height: 1.35; }
+		.node text { font-size: 17px; }
+		.play-progression { min-height: 42px; }
+		.relationship h2 { font-size: 18px; }
+	}
 </style>

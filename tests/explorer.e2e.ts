@@ -3,14 +3,32 @@ import { test, expect, type Page } from '@playwright/test';
 const canvas = (page: Page) => page.locator('.scope-canvas');
 async function load(page: Page, followSound = false) {
 	await page.goto('/');
+	await expect(page.locator('main[data-ready=true]')).toBeVisible();
+	await expect(page.getByRole('tab', { name: 'Shape', exact: true })).toHaveAttribute('aria-selected', 'true');
 	await page.getByRole('tab', { name: 'Scope', exact: true }).click();
 	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'preview', { timeout: 20_000 });
 	const volume = page.getByRole('slider', { name: 'Volume', exact: true });
 	if (await volume.isVisible()) await volume.fill('0');
 	if (!followSound) await page.getByRole('button', { name: 'Follow sound', exact: true }).click();
 }
+async function playFromCircle(page: Page, key: string) {
+	const toggle = page.getByRole('button', { name: /^Circle of fifths, key/ });
+	if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+	const wheel = page.getByRole('group', { name: /^Circle of fifths/ });
+	await expect(wheel).toBeVisible();
+	const wedge = wheel.getByRole('button', { name: `Play ${key} major`, exact: true });
+	await wedge.click();
+	return wedge;
+}
 async function visualFrame(page: Page) {
 	return Number(await canvas(page).getAttribute('data-visual-frame'));
+}
+async function changePlayingSource(page: Page, source: 'Synth' | 'Pure tones' | 'Sampled') {
+	const previous = Number(await canvas(page).getAttribute('data-capture-revision'));
+	await page.getByRole('button', { name: source, exact: true }).click();
+	// A view can still show its previous frame until the worker finishes.
+	await expect.poll(async () => Number(await canvas(page).getAttribute('data-capture-revision'))).toBeGreaterThan(previous);
+	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
 }
 
 /** Finite piano-like decays make silence/re-articulation checks deterministic. */
@@ -46,7 +64,7 @@ test('Follow sound stops on a natural piano decay and mute, while Free run can i
 	await page.getByRole('slider', { name: 'Volume', exact: true }).fill('0.65');
 	// Observe the entire attack/decay, including frames between Playwright calls.
 	const observed = page.evaluate((initialFrame) => new Promise<{ peak: number; moved: boolean; ended: boolean }>((resolve) => {
-		const plot = document.querySelector<HTMLCanvasElement>('canvas[aria-label*="visualization"]')!;
+		const plot = document.querySelector<HTMLCanvasElement>('.scope-canvas')!;
 		const start = performance.now();
 		let peak = 0, moved = false, heard = false;
 		function inspect() {
@@ -108,9 +126,8 @@ test('manually editing a latched sampled chord captures fresh audio for every se
 	await expect.poll(async () => (await peaks()).length).toBe(2);
 	await expect.poll(async () => Math.min(...await peaks())).toBeGreaterThan(.01);
 	await expect(page.getByRole('button', { name: '2D', exact: true })).toHaveAttribute('aria-pressed', 'true');
-	await page.getByRole('button', { name: 'Pure tones', exact: true }).click();
-	await page.getByRole('button', { name: 'Instrument', exact: true }).click();
-	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
+	await changePlayingSource(page, 'Pure tones');
+	await changePlayingSource(page, 'Sampled');
 	await expect.poll(async () => Math.min(...await peaks())).toBeGreaterThan(.01);
 	await page.getByRole('button', { name: 'Stop all sound', exact: true }).click();
 });
@@ -125,6 +142,7 @@ test('opens silently, plays real captured tones, freezes and changes visual spee
 	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
 	await expect.poll(async () => Number(await canvas(page).getAttribute('data-signal-peak'))).toBeGreaterThan(.02);
 	await page.getByRole('button', { name: 'Freeze', exact: true }).click();
+	await expect(canvas(page)).toHaveAttribute('data-motion-state', 'frozen');
 	const frozen = await visualFrame(page);
 	await page.waitForTimeout(250);
 	expect(await visualFrame(page)).toBe(frozen);
@@ -158,7 +176,7 @@ test('the complete curve stays fixed through sweeps, tail changes and deep zoom'
 	await expect(canvas(page)).toHaveAttribute('data-geometry-revision', geometry!);
 	for (let i = 0; i < 10; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
 	await expect.poll(async () => Number(await canvas(page).getAttribute('data-zoom'))).toBeGreaterThan(9);
-	expect(Number(await canvas(page).getAttribute('data-render-segments'))).toBeGreaterThan(segments);
+	await expect.poll(async () => Number(await canvas(page).getAttribute('data-render-segments'))).toBeGreaterThan(segments);
 	await expect(canvas(page)).toHaveAttribute('data-geometry-revision', geometry!);
 	await page.getByRole('button', { name: 'Stop all sound', exact: true }).click();
 });
@@ -169,9 +187,9 @@ test('camera zoom persists through new chords and projections, with independent 
 	await page.getByRole('button', { name: /Play this chord/ }).click();
 	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
 	for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+	await expect(canvas(page)).toHaveAttribute('data-zoom', '1.953');
 	const zoom = await canvas(page).getAttribute('data-zoom');
-	const wedge = page.getByRole('button', { name: 'Play G major', exact: true });
-	await wedge.click();
+	const wedge = await playFromCircle(page, 'G');
 	expect(await wedge.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('none');
 	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
 	await expect(canvas(page)).toHaveAttribute('data-zoom', zoom!);
@@ -191,6 +209,7 @@ test('camera zoom persists through new chords and projections, with independent 
 	await page.waitForTimeout(300);
 	await expect(canvas(page)).toHaveAttribute('data-geometry-revision', waveGeometry!);
 	await page.getByRole('button', { name: 'Freeze', exact: true }).click();
+	await expect(canvas(page)).toHaveAttribute('data-motion-state', 'frozen');
 	const stopped = await visualFrame(page);
 	await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
 	await expect(canvas(page)).toHaveAttribute('data-zoom', '1.250');
@@ -218,7 +237,7 @@ test('an instrument capture holds until explicitly recaptured', async ({ page })
 test('wheel, intervals, instrument search and keyboard share a consistent selection', async ({ page }) => {
 	await load(page);
 	await page.getByRole('button', { name: 'Pure tones', exact: true }).click();
-	await page.getByRole('button', { name: 'Play G major', exact: true }).click();
+	await playFromCircle(page, 'G');
 	await expect(page.getByRole('heading', { name: 'G major', exact: true })).toBeVisible();
 	await expect(page.getByRole('combobox', { name: 'Key', exact: true })).toHaveValue('7');
 	await page.getByRole('button', { name: 'Intervals', exact: true }).click();
@@ -227,24 +246,26 @@ test('wheel, intervals, instrument search and keyboard share a consistent select
 	await page.getByRole('button', { name: '2D', exact: true }).click();
 	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
 	await page.getByRole('button', { name: 'Stop all sound', exact: true }).click();
-	await page.getByRole('button', { name: 'Instrument', exact: true }).click();
+	await page.getByRole('button', { name: 'Sampled', exact: true }).click();
 	await page.getByRole('button', { name: 'Choose instrument', exact: true }).click();
 	await page.getByRole('searchbox', { name: 'Search instruments' }).fill('piano');
-	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'idle');
+	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'preview');
+	await expect(page.getByRole('heading', { name: 'Perfect fifth', exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: '2D', exact: true })).toHaveAttribute('aria-pressed', 'true');
+	await expect(canvas(page)).toHaveAttribute('aria-label', /G3, D4/);
+	await expect(page.getByRole('button', { name: 'Stop all sound', exact: true })).toBeDisabled();
 	await page.getByRole('button', { name: '005 Electric Piano 1', exact: true }).click();
 	await page.getByRole('button', { name: 'Synth', exact: true }).click();
 	await canvas(page).click({ position: { x: 15, y: 100 } });
 	await page.keyboard.press('a');
 	await expect(page.getByRole('button', { name: 'C3', exact: true })).toHaveAttribute('aria-pressed', 'true');
 	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
-	await page.getByRole('button', { name: 'Pure tones', exact: true }).click();
+	await changePlayingSource(page, 'Pure tones');
 	await expect(page.getByRole('button', { name: 'C3', exact: true })).toHaveAttribute('aria-pressed', 'true');
-	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
 	await page.keyboard.press('Control+.');
 	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
 	await expect(page.locator('#workspace-scope .canvas-status')).toHaveText(/Captured signal.*Silent/);
-	const wedge = page.getByRole('group', { name: /Circle of fifths/ }).getByRole('button', { name: 'Play G major', exact: true });
-	await wedge.click();
+	const wedge = await playFromCircle(page, 'G');
 	await page.keyboard.press('a');
 	await expect(page.getByRole('button', { name: 'C3', exact: true })).toHaveAttribute('aria-pressed', 'true');
 	await wedge.focus();
@@ -266,6 +287,7 @@ test('mini scopes visibly animate, freeze with the main plot, and stay paused ac
 	const initial = await hash();
 	await expect.poll(hash).not.toBe(initial);
 	await page.getByRole('button', { name: 'Freeze', exact: true }).click();
+	await expect(canvas(page)).toHaveAttribute('data-motion-state', 'frozen');
 	await page.waitForTimeout(80);
 	const paused = await hash();
 	await page.waitForTimeout(250);
@@ -286,7 +308,7 @@ test('view selection persists through circle, interval, keyboard and release int
 	for (const view of ['Waveform', '2D']) {
 		const tab = page.getByRole('button', { name: view, exact: true });
 		await tab.click();
-		await page.getByRole('group', { name: /Circle of fifths/ }).getByRole('button', { name: 'Play D major', exact: true }).click();
+		await playFromCircle(page, 'D');
 		await expect(tab).toHaveAttribute('aria-pressed', 'true');
 		await page.getByRole('button', { name: 'Chords', exact: true }).click();
 		await page.getByRole('button', { name: 'Play Bm chord', exact: true }).click();
@@ -301,7 +323,7 @@ test('view selection persists through circle, interval, keyboard and release int
 		await expect(tab).toHaveAttribute('aria-pressed', 'true');
 	}
 	await page.getByRole('button', { name: '3D', exact: true }).click();
-	await page.getByRole('button', { name: 'Play G major', exact: true }).click();
+	await playFromCircle(page, 'G');
 	await page.getByRole('button', { name: 'Latch', exact: true }).click();
 	await canvas(page).click({ position: { x: 15, y: 100 } });
 	await page.keyboard.down('a');
@@ -316,23 +338,29 @@ test('Freeze remains explicit while choosing new chords and comparing signal mod
 	await page.getByRole('button', { name: 'Synth', exact: true }).click();
 	await page.getByRole('button', { name: 'Pure tones', exact: true }).click();
 	await page.getByRole('button', { name: 'Freeze', exact: true }).click();
+	await expect(canvas(page)).toHaveAttribute('data-motion-state', 'frozen');
 	const frame = await visualFrame(page);
-	await page.getByRole('group', { name: /Circle of fifths/ }).getByRole('button', { name: 'Play G major', exact: true }).click();
+	await playFromCircle(page, 'G');
 	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
 	await expect(page.getByRole('button', { name: 'Resume', exact: true })).toHaveAttribute('aria-pressed', 'true');
 	expect(await visualFrame(page)).toBe(frame);
-	await page.getByRole('button', { name: 'Instrument', exact: true }).click();
-	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
+	await changePlayingSource(page, 'Synth');
 	await page.waitForTimeout(150);
 	expect(await visualFrame(page)).toBe(frame);
 	await page.getByRole('button', { name: 'Stop all sound', exact: true }).click();
 	await expect(page.locator('#workspace-scope .canvas-status')).toHaveText(/Captured signal.*Silent/);
 	await page.getByRole('button', { name: 'Pure tones', exact: true }).click();
-	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'idle');
-	await expect(page.locator('#workspace-scope').getByText('Ready to play', { exact: true })).toBeVisible();
-	await page.getByRole('group', { name: /Circle of fifths/ }).getByRole('button', { name: 'Play D major', exact: true }).click();
+	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'preview');
+	await expect(page.getByRole('heading', { name: 'G major', exact: true })).toBeVisible();
+	await expect(canvas(page)).toHaveAttribute('aria-label', /G3, B3, D4/);
+	await expect(page.getByRole('button', { name: '3D', exact: true })).toHaveAttribute('aria-pressed', 'true');
+	await expect(page.getByRole('button', { name: 'Stop all sound', exact: true })).toBeDisabled();
+	await expect(canvas(page)).toHaveAttribute('data-motion-state', 'frozen');
+	await playFromCircle(page, 'D');
 	await expect(canvas(page)).toHaveAttribute('data-sample-source', 'captured');
 	expect(await visualFrame(page)).toBe(frame);
+	await page.keyboard.press('Escape');
+	await expect(page.getByRole('button', { name: /^Circle of fifths, key/ })).toHaveAttribute('aria-expanded', 'false');
 	await page.getByRole('button', { name: 'Resume', exact: true }).click();
 	await expect.poll(() => visualFrame(page)).toBeGreaterThan(frame);
 	await page.getByRole('button', { name: 'Stop all sound', exact: true }).click();

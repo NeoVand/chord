@@ -4,17 +4,20 @@ const harmonic = (page: Page) => page.locator('canvas[aria-label^="Interactive h
 const scope = (page: Page) => page.locator('.scope-canvas');
 async function open(page: Page) {
 	await page.goto('/');
-	await expect(harmonic(page)).toHaveAttribute('data-sample-source', 'preview');
+	await expect(page.locator('main[data-ready=true]')).toBeVisible();
 	await page.getByRole('slider', { name: 'Volume', exact: true }).fill('0');
 	await page.getByRole('button', { name: 'Pure tones', exact: true }).click();
 }
 
 test('Scope and Overtones share the same frozen time, capture and recapture', async ({ page }) => {
 	await open(page);
+	await page.getByRole('tab', { name: 'Overtones', exact: true }).click();
+	await expect(harmonic(page)).toHaveAttribute('data-sample-source', 'preview', { timeout: 20_000 });
 	await page.getByRole('button', { name: 'Play this chord', exact: true }).click();
 	await expect(harmonic(page)).toHaveAttribute('data-sample-source', 'captured');
 	await page.getByRole('button', { name: 'Follow sound', exact: true }).click();
 	await page.getByRole('button', { name: 'Freeze', exact: true }).click();
+	await expect(harmonic(page)).toHaveAttribute('data-motion-state', 'frozen');
 	const time = await harmonic(page).getAttribute('data-visual-frame');
 	const revision = await harmonic(page).getAttribute('data-capture-revision');
 	await page.getByRole('tab', { name: 'Scope', exact: true }).click();
