@@ -1,5 +1,5 @@
 /** Adapted from MIDI Lab's harmony.ts: circle ordering, spelling, and triad construction. */
-export const NOTE_COLORS = ['#77dbea', '#f4aa91', '#b3a2f4'];
+export const NOTE_COLORS = ['#65edcb', '#ffa176', '#bd9bff'];
 export const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 export const FIFTHS = [
 	{ root: 0, label: 'C', minor: 'Am' }, { root: 7, label: 'G', minor: 'Em' },

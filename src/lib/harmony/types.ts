@@ -1,7 +1,7 @@
 import type { PlotNote } from '../types';
 import type { InspectionFrame } from '../inspection/session';
 
-export type Workspace = 'overtones' | 'tuning' | 'chords' | 'scope';
+export type Workspace = 'shape' | 'overtones' | 'tuning' | 'chords' | 'scope';
 export interface Partial {
 	id: string;
 	voiceId: string;
