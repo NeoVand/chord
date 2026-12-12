@@ -22,20 +22,31 @@ export function soundfontName(program: number): string | null {
 export interface SampleAsset { preset: SmplrPreset; buffers: Map<string, AudioBuffer> }
 
 export class SampleBank {
-	#cache = new Map<number, Promise<SampleAsset>>();
+	#cache = new Map<number, { promise: Promise<SampleAsset>; asset?: SampleAsset }>();
 	#disposed = false;
 	#loading = new Set<Smplr>();
-	constructor(private context: AudioContext) {}
+	constructor(private context: BaseAudioContext) {}
+
+	/** An already-decoded recording can start synchronously on the chord's attack. */
+	get(program: number) { return this.#cache.get(program)?.asset; }
 
 	load(program: number): Promise<SampleAsset> {
 		const cached = this.#cache.get(program);
-		if (cached) return cached;
-		const promise = this.#load(program);
-		this.#cache.set(program, promise);
+		if (cached) {
+			this.#cache.delete(program);
+			this.#cache.set(program, cached);
+			return cached.promise;
+		}
+		const entry: { promise: Promise<SampleAsset>; asset?: SampleAsset } = { promise: this.#load(program) };
+		this.#cache.set(program, entry);
+		void entry.promise.then((asset) => { entry.asset = asset; }, () => {
+			// A transient network failure must not poison this program for the session.
+			if (this.#cache.get(program) === entry) this.#cache.delete(program);
+		});
 		// An instrument contains many decoded recordings. Bound the retained
 		// bank while active players keep their own buffers alive as needed.
 		if (this.#cache.size > 4) this.#cache.delete(this.#cache.keys().next().value!);
-		return promise;
+		return entry.promise;
 	}
 
 	async #load(program: number): Promise<SampleAsset> {

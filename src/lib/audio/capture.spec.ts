@@ -23,9 +23,10 @@ function captureHarness() {
 		voice(slot: number, id: string | null, frame: number, version: number) {
 			processor.port.onmessage({ data: { type: 'voice', slot, id, frame, version, frequency: slot ? 660 : 440 } });
 		},
-		process(start: number) {
+		process(start: number, silent = false) {
 			context.currentFrame = start;
-			const inputs = [0, 1, 2].map((channel) => Float32Array.from({ length: 128 }, (_, i) => channel * 1000 + start + i));
+			const inputs = [0, 1, 2].map((channel) => silent ? new Float32Array(128)
+				: Float32Array.from({ length: 128 }, (_, i) => channel * 1000 + start + i));
 			const output = new Float32Array(128).fill(99);
 			processor.process([inputs], [[output]]);
 			return output;
@@ -65,5 +66,27 @@ describe('per-voice audio capture', () => {
 		capture.process(0);
 		capture.process(128);
 		expect(capture.chunks).toHaveLength(0);
+	});
+	it('ends the old capture before a delayed replacement starts on the same slot', () => {
+		const capture = captureHarness();
+		capture.voice(0, 'old', 0, 1);
+		capture.process(0);
+		capture.voice(0, null, 160, 2);
+		capture.voice(0, 'delayed', 352, 3);
+		capture.process(128);
+		capture.process(256);
+		capture.process(384);
+		expect(capture.chunks.map(({ startFrame, voiceIds, channels }) => [startFrame, voiceIds[0], channels[0].length]))
+			.toEqual([[0, 'old', 128], [128, 'old', 32], [352, 'delayed', 128]]);
+	});
+	it('quiets a decayed latched voice and wakes immediately when its input returns', () => {
+		const capture = captureHarness();
+		capture.voice(0, 'latched', 0, 1);
+		capture.process(0);
+		for (let block = 1; block <= 400; block++) capture.process(block * 128, true);
+		const lastSilent = capture.chunks.at(-1)!;
+		expect(lastSilent.startFrame).toBe(48000);
+		capture.process(401 * 128);
+		expect(capture.chunks.at(-1)!.startFrame).toBe(401 * 128);
 	});
 });

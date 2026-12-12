@@ -50,6 +50,68 @@ function sampleWav(frequency: number, thirdHarmonic: number) {
 }
 
 describe('actual audio voices', () => {
+	it('prepares a sampled piano without opening a live audio context or attacking with a synth', async () => {
+		const originalFetch = globalThis.fetch;
+		const fixture = `MIDI.Soundfont.test = {\n"A4":${JSON.stringify(sampleWav(440, .35))},\n};`;
+		const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => String(input).startsWith('https:')
+			? Promise.resolve(new Response(fixture, { status: 200 })) : originalFetch(input, init));
+		const synth = vi.spyOn(BaseAudioContext.prototype, 'createOscillator');
+		const chunks: SignalChunk[] = [];
+		const audio = new ChordAudio({ onChunk: (chunk) => chunks.push(chunk) });
+		audio.setVolume(0);
+		try {
+			await audio.prepare();
+			expect(fetch.mock.calls.length).toBe(1);
+			expect(audio.context).toBeNull();
+			expect(chunks).toHaveLength(0);
+			await gesture(() => audio.noteOn('warm', 69));
+			await expect.poll(() => chunks.length).toBeGreaterThan(0);
+			expect(synth).not.toHaveBeenCalled();
+			expect(audio.status.message).toContain('sampled');
+		} finally { audio.dispose(); synth.mockRestore(); fetch.mockRestore(); }
+	});
+
+	it('schedules a roll on the audio clock, cancels individual future notes and stops the whole roll', async () => {
+		const chunks: SignalChunk[] = [];
+		const audio = new ChordAudio({ onChunk: (chunk) => chunks.push(chunk) });
+		audio.setSource('pure');
+		audio.setVolume(0);
+		try {
+			// Establish capture first, so network timing cannot shorten the
+			// measured distance between the first and second scheduled notes.
+			await gesture(() => audio.noteOn('primer', 60));
+			await expect.poll(() => chunks.length).toBeGreaterThan(0);
+			audio.allNotesOff();
+			await Promise.all([0, .12, .18, .45].map((delaySeconds, i) =>
+				audio.noteOn('note-' + i, 60 + i, 96, undefined, { delaySeconds })));
+			audio.noteOff('note-2');
+			await expect.poll(() => chunks.some((chunk) => chunk.voiceIds.includes('note-1'))).toBe(true);
+			const first = chunks.find((chunk) => chunk.voiceIds.includes('note-0'))!;
+			const second = chunks.find((chunk) => chunk.voiceIds.includes('note-1'))!;
+			const distance = (second.startFrame - first.startFrame) / second.sampleRate;
+			expect(distance).toBeCloseTo(.12, 2);
+			audio.allNotesOff();
+			await pause(500);
+			expect(chunks.some((chunk) => chunk.voiceIds.includes('note-2') || chunk.voiceIds.includes('note-3'))).toBe(false);
+		} finally { audio.dispose(); }
+	});
+
+	it('keeps playing if the capture worklet cannot load', async () => {
+		const loading = vi.spyOn(Worklet.prototype, 'addModule').mockRejectedValue(new Error('Unavailable'));
+		const audio = new ChordAudio();
+		audio.setSource('pure');
+		try {
+			await gesture(async () => {
+				await audio.resume();
+				const sink = audio.context!.createGain(); sink.gain.value = 0;
+				audio.output!.disconnect(); audio.output!.connect(sink).connect(audio.context!.destination);
+				await audio.noteOn('still-audible', 69);
+			});
+			await expect.poll(() => audio.getOutputLevel()).toBeGreaterThan(.005);
+			expect(audio.status.message).toContain('waveform capture');
+		} finally { audio.dispose(); loading.mockRestore(); }
+	});
+
 	it('glides existing oscillator and sampled voices without restarting their audio clock', async () => {
 		const context = new OfflineAudioContext(2, 48000, 48000);
 		const merger = context.createChannelMerger(2); merger.connect(context.destination);
@@ -108,8 +170,8 @@ describe('actual audio voices', () => {
 			expect(tuned.frequencies[tuned.voiceIds.indexOf('root')]).toBe(466.16);
 			// The unchanged fifth joins the new analysis generation too.
 			expect(tuned.versions![tuned.voiceIds.indexOf('fifth')]).toBeGreaterThan(latest.versions![latest.voiceIds.indexOf('fifth')]);
-			audio.setProgram(16);
-			audio.setSource('synth');
+			audio.setSource('synth', 16);
+			expect(audio.status.message).toBe('Organ synth');
 			await pause(100);
 			expect(chunks.at(-1)!.voiceIds.filter(Boolean).sort()).toEqual(['fifth', 'root']);
 			audio.allNotesOff();

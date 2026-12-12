@@ -6,7 +6,7 @@ import type { SoundingVoice } from './voice';
  * layer lets tuning glide without restarting a piano's attack or losing loops.
  */
 export function sampleVoice(context: BaseAudioContext, destination: AudioNode, asset: SampleAsset,
-	note: number, frequency: number, velocity: number, time: number): SoundingVoice {
+	note: number, frequency: number, velocity: number, time: number, elapsed = 0): SoundingVoice {
 	const sources: { source: AudioBufferSourceNode; base: number; envelope: GainNode; release: number }[] = [];
 	const nodes: AudioNode[] = [];
 	const inRange = (range: [number, number] | undefined, value: number) => !range || value >= range[0] && value <= range[1];
@@ -27,13 +27,16 @@ export function sampleVoice(context: BaseAudioContext, destination: AudioNode, a
 		// Preserve MIDI Lab/smplr Soundfont's velocity law and output gain.
 		gain.gain.value = (velocity / 127) ** 2 * 10 ** ((params.volume ?? 0) / 20) * 5 * (100 / 127) ** 2;
 		const envelope = context.createGain();
-		const attack = params.ampAttack ?? 0;
+		// A late recording joins the current note with a tiny fade, so a
+		// nonzero waveform at its playback offset cannot introduce a click.
+		const attack = elapsed ? .005 : params.ampAttack ?? 0;
 		envelope.gain.setValueAtTime(attack > 0 ? 0 : 1, time);
 		if (attack > 0) envelope.gain.linearRampToValueAtTime(1, time + attack);
 		source.connect(gain).connect(envelope).connect(destination);
 		nodes.push(source, gain, envelope);
 		sources.push({ source, base, envelope, release: params.ampRelease ?? .25 });
-		source.start(time, params.offset ?? 0);
+		const offset = (params.offset ?? 0) + elapsed * 2 ** (source.detune.value / 1200);
+		source.start(time, Math.min(offset, buffer.duration));
 	}
 	if (!sources.length) throw new Error('No playable sample region');
 	let finish = Infinity;
@@ -42,7 +45,12 @@ export function sampleVoice(context: BaseAudioContext, destination: AudioNode, a
 		for (const { source, envelope, release } of sources) {
 			const until = at + (immediate ? .006 : release);
 			if (until >= finish) continue;
-			envelope.gain.cancelAndHoldAtTime(at);
+			if (typeof envelope.gain.cancelAndHoldAtTime === 'function') envelope.gain.cancelAndHoldAtTime(at);
+			else {
+				const level = envelope.gain.value;
+				envelope.gain.cancelScheduledValues(at);
+				envelope.gain.setValueAtTime(level, at);
+			}
 			envelope.gain.linearRampToValueAtTime(0, until);
 			try { source.stop(until); } catch { /* A finite recording may have ended. */ }
 			end = Math.max(end, until);
