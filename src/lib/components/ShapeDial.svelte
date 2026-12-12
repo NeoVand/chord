@@ -1,11 +1,18 @@
 <script lang="ts">
-	import { pitch, voiceColor, chromaticLabels, type Description } from '#lib/music/shape.ts';
+	import {
+		pitch,
+		voiceColor,
+		chromaticLabels,
+		type Description,
+		type PitchChange
+	} from '#lib/music/shape.ts';
 	import type { PlotNote } from '#lib/types.ts';
 	import type { InspectionFrame } from '#lib/inspection/session.ts';
 
 	let {
 		notes,
 		active,
+		change,
 		chord,
 		highlight,
 		onmove,
@@ -17,6 +24,7 @@
 	}: {
 		notes: readonly PlotNote[];
 		active: readonly number[];
+		change: PitchChange | null;
 		chord: Description;
 		highlight: number | null;
 		frozen: boolean;
@@ -35,6 +43,33 @@
 	function point(p: number, r: number) {
 		return { x: 260 + r * Math.sin(step * p), y: 260 - r * Math.cos(step * p) };
 	}
+	const guide = $derived.by(() => {
+		if (!change || positions.includes(pitch(change.from))) return null;
+		const delta = change.to - change.from;
+		const direction = Math.sign(delta);
+		if (Math.abs(delta) > 6) return null;
+		const start = point(change.from, 189);
+		const end = point(change.to - 0.15 * direction, 189);
+		const ink = voiceColor(change.index);
+		const path =
+			'M ' +
+			start.x +
+			' ' +
+			start.y +
+			' A 189 189 0 0 ' +
+			Number(direction > 0) +
+			' ' +
+			end.x +
+			' ' +
+			end.y;
+		return {
+			start,
+			end,
+			ink,
+			path,
+			angle: (change.to - 0.15 * direction) * 30 + (direction < 0 ? 180 : 0)
+		};
+	});
 	let drag = $state.raw<{
 		id: number;
 		index: number;
@@ -80,7 +115,7 @@
 		event.preventDefault();
 		const delta = ['ArrowDown', 'ArrowLeft'].includes(event.key) ? -1 : 1;
 		const next = pitch(positions[index] + delta);
-		if (!positions.includes(next)) {
+		if (notes[index].midi + delta >= 0 && notes[index].midi + delta <= 127 && !positions.includes(next)) {
 			onmove(index, delta);
 			dial?.querySelector<HTMLButtonElement>('[data-pitch="' + next + '"]')?.focus();
 		}
@@ -281,6 +316,16 @@
 				stroke-width={tick % 10 === 0 ? 1.5 : 1}
 			/>
 		{/each}
+		{#if guide}
+			<g data-comparison stroke={guide.ink} fill="none" stroke-width="2.1" stroke-linecap="round">
+				<path d={guide.path} stroke-dasharray="3 6" />
+				<circle cx={guide.start.x} cy={guide.start.y} r="7.5" fill="#111" />
+				<path
+					d="M-7 -6 L0 0 L-7 6"
+					transform={'translate(' + guide.end.x + ' ' + guide.end.y + ') rotate(' + guide.angle + ')'}
+				/>
+			</g>
+		{/if}
 	</svg>
 	<canvas aria-hidden="true" {@attach paint}></canvas>
 	{#each ring as item (item.pc)}

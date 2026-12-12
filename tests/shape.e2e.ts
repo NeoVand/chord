@@ -22,6 +22,8 @@ test('drag one third, compare, audition the note in isolation and cancel a roll'
 	await page.mouse.up();
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('C minor');
 	await expect(button(page, 'Hear E♭3')).toBeVisible();
+	await expect(page.locator('.difference')).toHaveText(/E3 → E♭3.*C \+ G stay/);
+	await expect(page.locator('[data-comparison]')).toBeVisible();
 	await expect(key(page, 51)).toHaveAttribute('aria-pressed', 'true');
 	await expect(active(page)).toHaveCount(3);
 	await button(page, 'Compare with C').click();

@@ -24,6 +24,7 @@
 		withOctave,
 		voiceColor,
 		revoice,
+		singleChange,
 		movePitch,
 		type Form
 	} from '#lib/music/shape.ts';
@@ -115,16 +116,11 @@
 	let timers: ReturnType<typeof setTimeout>[] = [];
 	const midis = $derived(selection.voices.map((n) => n.midi));
 	const chord = $derived(describe(midis, selection.key, selection.scale, selection.preferred));
-	const previousName = $derived(
-		previous
-			? describe(
-					previous.voices.map((n) => n.midi),
-					previous.key,
-					previous.scale,
-					previous.preferred
-				).symbol
-			: ''
+	const previousNotes = $derived(previous?.voices.map((n) => n.midi) ?? []);
+	const lastChord = $derived(
+		previous ? describe(previousNotes, previous.key, previous.scale, previous.preferred) : null
 	);
+	const change = $derived(singleChange(previousNotes, midis));
 	const title = $derived(chord.title);
 	const plotNotes = $derived(
 		selection.voices.map(({ id, midi }): PlotNote => ({
@@ -257,15 +253,12 @@
 		const anchor = continued ? previous : selection;
 		trigger(voicing(next, anchor?.preferred ?? chord.root));
 		previous = anchor;
-		action =
-			old.label +
-			' → ' +
-			plotNotes[i].label +
-			' · ' +
-			Math.abs(delta) +
-			' semitone' +
-			(Math.abs(delta) === 1 ? '' : 's') +
-			(delta > 0 ? ' up' : ' down');
+		if (!change) action = old.label + ' → ' + plotNotes[i].label;
+		else {
+			const distance = Math.abs(change.to - change.from);
+			action =
+				distance + ' semitone' + (distance === 1 ? '' : 's') + (change.to > change.from ? ' up' : ' down');
+		}
 	}
 	function addNote(pc: number) {
 		if (midis.length >= 8) return;
@@ -455,11 +448,12 @@
 		if (event.code !== 'Space' || event.altKey || event.ctrlKey || event.metaKey || event.repeat) return;
 		if (
 			event.target instanceof Element &&
-			event.target.closest('input,select,button,a,textarea,[role=button],[contenteditable],dialog')
+			(event.target.closest('input,select,a,textarea,[role=button],[contenteditable],dialog') ||
+				event.target.closest('button:focus-visible'))
 		)
 			return;
 		event.preventDefault();
-		if (audible || rolling) stopSound();
+		if (audible || rolling || sounding) stopSound();
 		else playPreview();
 	}
 	function handleMidi(event: MIDIMessageEvent) {
@@ -585,7 +579,9 @@
 					onform={playForm}
 					onplay={playPreview}
 					onroll={() => trigger(selection, false, true)}
-					previous={previousName}
+					previous={lastChord?.symbol ?? ''}
+					{change}
+					fromLabel={change && lastChord ? withOctave(lastChord.labelFor(change.from), change.from) : ''}
 					onback={compare}
 					hasPlayed={hasPerformed}
 					{rolling}

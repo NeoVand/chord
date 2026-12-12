@@ -133,6 +133,26 @@ export function revoice(notes: readonly number[], chord: Description, form: Form
 	return voiced;
 }
 
+/** Compare physical pitches regardless of press order. A doubled pitch is two voices. */
+export function singleChange(before: readonly number[], after: readonly number[]) {
+	if (before.length !== after.length || after.length < 2) return null;
+	const remaining = [...before];
+	const changed: number[] = [];
+	const shared: number[] = [];
+	after.forEach((midi, i) => {
+		const at = remaining.indexOf(midi);
+		if (at < 0) changed.push(i);
+		else {
+			remaining.splice(at, 1);
+			shared.push(midi);
+		}
+	});
+	if (changed.length !== 1) return null;
+	const index = changed[0];
+	return { index, from: remaining[0], to: after[index], shared };
+}
+export type PitchChange = NonNullable<ReturnType<typeof singleChange>>;
+
 /** Keep each physical voice in its register when moving across the B/C seam. */
 export function movePitch(notes: readonly number[], index: number, delta: number) {
 	return notes.map((n, i) => (i === index ? Math.min(127, Math.max(0, n + delta)) : n));

@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { describe as analyze, forms, voiceForm, revoice, movePitch, withOctave } from './shape';
+import {
+	describe as analyze,
+	forms,
+	voiceForm,
+	revoice,
+	singleChange,
+	movePitch,
+	withOctave
+} from './shape';
 describe('playing by shape', () => {
 	it('finds the root independently of press order and bass, including octave doublings', () => {
 		const e = analyze([55, 64, 60, 52]);
@@ -44,6 +52,17 @@ describe('playing by shape', () => {
 			)
 		).toEqual([52, 55, 60, 62]);
 		expect(revoice([72], analyze([72]), forms[6], 0)).toEqual([72, 76, 79, 83]);
+	});
+	it('shows a single changed note independent of ordering and accounts for doublings', () => {
+		expect(singleChange([48, 52, 55], [55, 51, 48])).toEqual({
+			index: 1,
+			from: 52,
+			to: 51,
+			shared: [55, 48]
+		});
+		expect(singleChange([48, 48, 55], [48, 55, 60])?.from).toBe(48);
+		expect(singleChange([48, 52, 55], [48, 53, 57])).toBeNull();
+		expect(singleChange([48, 52, 55], [52, 55])).toBeNull();
 	});
 	it('moves one physical note through the octave boundary without changing other voices', () => {
 		expect(movePitch([48, 52, 55], 0, -1)).toEqual([47, 52, 55]);

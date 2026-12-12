@@ -7,6 +7,7 @@
 		pitch,
 		spell,
 		withOctave,
+		type PitchChange,
 		type Description,
 		type Form
 	} from '#lib/music/shape.ts';
@@ -32,6 +33,8 @@
 		onplay,
 		onroll,
 		previous,
+		change,
+		fromLabel,
 		onback,
 		hasPlayed,
 		rolling,
@@ -52,6 +55,8 @@
 		onplay: () => void;
 		onroll: () => void;
 		previous: string;
+		change: PitchChange | null;
+		fromLabel: string;
 		onback: () => void;
 		hasPlayed: boolean;
 		rolling: boolean;
@@ -199,6 +204,7 @@
 			<ShapeDial
 				{notes}
 				{active}
+				{change}
 				{chord}
 				{highlight}
 				{onhighlight}
@@ -209,11 +215,23 @@
 				{frozen}
 			/>
 		</div>
-		<p><Hand size={15} strokeWidth={1.65} />Drag a note to change it · Tap to listen</p>
+		{#if change}
+			<p class="difference" aria-live="polite">
+				<strong style:color={voiceColor(change.index)}>{fromLabel} → {notes[change.index].label}</strong>
+				<span>·</span>
+				{#if change.shared.length <= 3}
+					{change.shared.map(chord.labelFor).join(' + ')} {change.shared.length === 1 ? 'stays' : 'stay'}
+				{:else}
+					{change.shared.length} notes stay
+				{/if}
+			</p>
+		{:else}
+			<p><Hand size={15} strokeWidth={1.65} />Drag a note to change it · Tap to listen</p>
+		{/if}
 	</div>
 	<div class="voices">
 		<div class="summary">
-			<h2>Chord tones</h2>
+			<h2>{notes.length === 1 ? 'Note' : notes.length === 2 ? 'Interval' : 'Chord tones'}</h2>
 			{#if chord.form}<button
 					type="button"
 					class="voicing"
@@ -296,7 +314,8 @@
 		font-size: clamp(38px, 5vw, 94px);
 		line-height: 1.07;
 		font-weight: 510;
-		letter-spacing: -0.064em;
+		letter-spacing: -0.062em;
+		word-spacing: 0.045em;
 		margin: 0 0 24px;
 		white-space: nowrap;
 	}
@@ -308,7 +327,7 @@
 	.back {
 		position: absolute;
 		left: 0;
-		bottom: calc(100% + 12px);
+		bottom: calc(100% + 8px);
 		font-size: 13px;
 		display: flex;
 		align-items: center;
@@ -451,6 +470,9 @@
 		margin: 0;
 		color: #aaa;
 		text-align: center;
+	}
+	.difference strong {
+		font-weight: 650;
 	}
 	.art {
 		width: min(100%, 89cqh, 780px);
