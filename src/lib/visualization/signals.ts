@@ -7,6 +7,8 @@ export class SignalHistory {
 	latestFrame = 0;
 	private voices = new Map<string, { data: Float32Array; first: number; end: number; version: number; generation: number }>();
 	private nextGeneration = 0;
+	/** A changed voice set may require a new settled capture. Streaming PCM alone does not. */
+	get generationRevision() { return this.nextGeneration; }
 	private blockedVersions = new Map<string, number>();
 	constructor(duration = 2) { this.duration = duration; }
 
@@ -16,9 +18,8 @@ export class SignalHistory {
 			this.sampleRate = chunk.sampleRate;
 		}
 		const capacity = Math.ceil(this.duration * this.sampleRate);
-		const activeIds = new Set(chunk.voiceIds.filter((id): id is string => id !== null));
 		for (const [id, voice] of this.voices) {
-			if (!activeIds.has(id) && chunk.startFrame - voice.end > this.sampleRate) this.voices.delete(id);
+			if (chunk.startFrame - voice.end > this.sampleRate && !chunk.voiceIds.includes(id)) this.voices.delete(id);
 		}
 		chunk.channels.forEach((samples, channel) => {
 			const id = chunk.voiceIds[channel];
@@ -28,15 +29,32 @@ export class SignalHistory {
 			const blocked = this.blockedVersions.get(id);
 			if (blocked !== undefined && version <= blocked) return;
 			this.blockedVersions.delete(id);
-			if (!voice || voice.version !== version || chunk.startFrame > voice.end + 1 || chunk.startFrame < voice.end) {
+			if (!voice || voice.version !== version || chunk.startFrame !== voice.end) {
 				voice = { data: new Float32Array(capacity), first: chunk.startFrame, end: chunk.startFrame, version, generation: ++this.nextGeneration };
 				this.voices.set(id, voice);
 			}
-			for (let i = 0; i < samples.length; i++) voice.data[(chunk.startFrame + i) % capacity] = samples[i];
+			const skip = Math.max(0, samples.length - capacity);
+			const offset = (chunk.startFrame + skip) % capacity;
+			const split = Math.min(samples.length, skip + capacity - offset);
+			voice.data.set(skip === 0 && split === samples.length ? samples : samples.subarray(skip, split), offset);
+			if (split < samples.length) voice.data.set(samples.subarray(split));
 			voice.end = chunk.startFrame + samples.length;
 			voice.first = Math.max(voice.first, voice.end - capacity);
 			this.latestFrame = Math.max(this.latestFrame, voice.end);
 		});
+	}
+
+	/** Copy an aligned integer PCM window once, even when it crosses the ring boundary. */
+	copyWindow(id: string, start: number, count: number): Float32Array {
+		const voice = this.voices.get(id);
+		if (!voice || start < voice.first || start + count > voice.end) throw new RangeError('PCM window outside capture history');
+		const { data } = voice;
+		const offset = start % data.length;
+		const first = Math.min(count, data.length - offset);
+		const window = new Float32Array(count);
+		window.set(data.subarray(offset, offset + first));
+		if (first < count) window.set(data.subarray(0, count - first), first);
+		return window;
 	}
 
 	/** Changes only on a new voice/source or a discontinuity, never as audio streams in. */

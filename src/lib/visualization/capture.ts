@@ -26,7 +26,8 @@ export function captureDuration(notes: readonly PlotNote[]): number {
 /** Publish only complete, aligned windows. Streaming blocks never mutate a published snapshot. */
 export class StableCapture {
 	status: CaptureStatus = 'idle';
-	private signature = '';
+	private selection: (CaptureState & { notes: PlotNote[] }) | null = null;
+	private historyRevision = -1;
 	private generation: string | null = null;
 	private start: number | null = null;
 	private revision = 0;
@@ -36,10 +37,11 @@ export class StableCapture {
 	constructor(readonly history = new SignalHistory(), private minimumFrames = 0) {}
 
 	update<T extends CaptureState>(state: T): SignalSnapshot | null {
-		const notes = state.notes.slice(0, 8).map(({ id, midi, frequency, label }) => ({ id, midi, frequency, label }));
-		const signature = `${state.active}/${state.mode}/${notes.map((n) => `${n.id}:${n.frequency}`).join(',')}`;
-		if (signature !== this.signature) {
-			this.signature = signature;
+		let notes = this.selection?.notes;
+		if (!notes || this.selection?.active !== state.active || this.selection.mode !== state.mode || notes.length !== Math.min(state.notes.length, 8)
+			|| notes.some((note, i) => note.id !== state.notes[i].id || note.frequency !== state.notes[i].frequency)) {
+			notes = state.notes.slice(0, 8).map(({ id, midi, frequency, label }) => ({ id, midi, frequency, label }));
+			this.selection = { notes, active: state.active, mode: state.mode };
 			this.generation = null;
 			this.start = null;
 			const previous = this.snapshot;
@@ -49,10 +51,15 @@ export class StableCapture {
 			this.retainPending = false;
 			this.pending = true;
 		}
+		// A held note can supply hundreds of blocks after its one settled window.
+		// Skip range/ID arrays, duration and generation strings until a new voice arrives.
+		if (!this.pending && this.historyRevision === this.history.generationRevision) return this.snapshot;
+		this.historyRevision = this.history.generationRevision;
 		if (!notes.length) { this.status = 'idle'; return null; }
 		const duration = captureDuration(notes);
 		if (!state.active) {
 			this.status = 'preview';
+			this.pending = false;
 			this.snapshot ??= {
 				revision: ++this.revision, notes, mode: state.mode, duration, peak: 1, preview: true,
 				sampleRate: this.history.sampleRate, startFrame: 0, channels: [],
@@ -86,12 +93,9 @@ export class StableCapture {
 		const start = this.start;
 		let peak = 0;
 		const channels = ids.map((id) => {
-			const sample = this.history.sampler(id);
-			return Float32Array.from({ length: count }, (_, i) => {
-				const value = sample(start + i);
-				peak = Math.max(peak, Math.abs(value));
-				return value;
-			});
+			const window = this.history.copyWindow(id, start, count);
+			for (let i = 0; i < window.length; i++) peak = Math.max(peak, Math.abs(window[i]));
+			return window;
 		});
 		if (peak < 1e-6 && this.snapshot) {
 			// Explicit recapture after a piano decay should not replace a useful
@@ -121,7 +125,7 @@ export class StableCapture {
 	}
 
 	clear(retainSnapshot = false): void {
-		this.history.invalidate(); this.signature = '';
+		this.history.invalidate(); this.selection = null;
 		if (!retainSnapshot) this.snapshot = null;
 		this.retainPending = retainSnapshot;
 		this.generation = null; this.start = null; this.pending = true;

@@ -11,7 +11,7 @@ export function previewSpectrum(notes: readonly PlotNote[], mode: SignalMode): V
 
 /** Analyse the session's immutable capture. No second audio history or window. */
 export class SpectrumCapture {
-	private worker = new Worker(new URL('./spectrum.worker.ts', import.meta.url), { type: 'module' });
+	private worker?: Worker;
 	private epoch = 0;
 	private revision = 0;
 	private pending = '';
@@ -20,12 +20,12 @@ export class SpectrumCapture {
 	private requestedRevision = -1;
 	private measuredRevision = -1;
 	private measuredMode: SignalMode = 'instrument';
-	private selection = '';
-	private lastKey = '';
+	private selection: { mode: SignalMode; active: boolean; notes: readonly PlotNote[]; signal: SignalSnapshot | null; capturing: boolean } | null = null;
 	private measurement: VoiceSpectrum[] = [];
 	private snapshot: HarmonicSnapshot = { revision: 0, captureRevision: null, source: 'preview', projected: false, voices: [] };
-	constructor() {
-		this.worker.onmessage = ({ data }: MessageEvent<{ key: string; voices: VoiceSpectrum[] }>) => {
+	private startWorker() {
+		const worker = new Worker(new URL('./spectrum.worker.ts', import.meta.url), { type: 'module' });
+		worker.onmessage = ({ data }: MessageEvent<{ key: string; voices: VoiceSpectrum[] }>) => {
 			if (data.key !== this.pending) return;
 			this.pending = '';
 			if (data.voices.length && data.voices.every((voice) => voice.partials.length)) {
@@ -33,26 +33,29 @@ export class SpectrumCapture {
 				this.measuredRevision = this.pendingRevision;
 				this.measuredMode = this.pendingMode;
 			}
-			this.lastKey = '';
+			this.selection = null;
 		};
+		return worker;
 	}
 	read(notes: readonly PlotNote[], mode: SignalMode, active: boolean, signal: SignalSnapshot | null, capturing = false): HarmonicSnapshot {
-		// Plain values cross the worker boundary; Svelte proxies never do.
+		const previous = this.selection;
+		const changed = !previous || previous.mode !== mode || previous.notes.length !== notes.length
+			|| previous.notes.some((note, index) => note.id !== notes[index].id || note.frequency !== notes[index].frequency);
+		if (!changed && previous.active === active && previous.signal === signal && previous.capturing === capturing) return this.snapshot;
+		// Only clone changed input. Plain values cross the worker boundary, never proxies.
 		notes = notes.map(({ id, midi, frequency, label }) => ({ id, midi, frequency, label }));
-		const selection = `${mode}/${notes.map((note) => `${note.id}:${note.frequency}`).join(',')}`;
-		if (selection !== this.selection) { this.selection = selection; this.pending = ''; }
+		this.selection = { mode, active, notes, signal, capturing };
+		if (changed) this.pending = '';
 		const aligned = signal && signal.mode === mode && signal.notes.length === notes.length
 			&& signal.notes.every((note, index) => note.id === notes[index].id && note.frequency === notes[index].frequency);
 		if (active && aligned && !signal.preview && signal.revision !== this.requestedRevision && signal.channels.every((channel) => channel.length >= FFT_SIZE)) {
 			this.requestedRevision = signal.revision;
 			this.pendingRevision = signal.revision; this.pendingMode = mode;
 			const channels = signal.channels.map((channel) => channel.slice(0, FFT_SIZE));
-			this.pending = `${this.epoch}/${signal.revision}/${selection}`;
+			this.pending = `${this.epoch}/${signal.revision}`;
+			this.worker ??= this.startWorker();
 			this.worker.postMessage({ key: this.pending, notes, channels, sampleRate: signal.sampleRate }, channels.map((channel) => channel.buffer));
 		}
-		const key = `${selection}/${signal?.revision}/${this.measuredRevision}/${this.pending}/${active}/${capturing}`;
-		if (key === this.lastKey) return this.snapshot;
-		this.lastKey = key;
 		const matched = active && this.measuredMode === mode && notes.length > 0 && notes.every((note) => this.measurement.some((voice) => voice.id === note.id));
 		const voices = matched ? notes.map((note) => {
 			const voice = this.measurement.find((candidate) => candidate.id === note.id)!;
@@ -69,8 +72,6 @@ export class SpectrumCapture {
 	}
 	clear(): void { this.retune(); this.measurement = []; this.measuredRevision = -1; }
 	/** Cancel obsolete work, retaining measured partials for an explicit projection. */
-	retune(): void { this.epoch++; this.pending = ''; this.lastKey = ''; }
-	// The current window is still valid while its replacement is acquired.
-	recapture(): void { this.lastKey = ''; }
-	dispose(): void { this.worker.terminate(); }
+	retune(): void { this.epoch++; this.pending = ''; this.selection = null; }
+	dispose(): void { this.worker?.terminate(); }
 }

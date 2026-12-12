@@ -32,6 +32,17 @@ describe('captured audio signals', () => {
 		history.push({ ...chunk, startFrame: 4, versions: [2] });
 		expect(history.range(['x'])).toEqual({ start: 4, end: 7 });
 	});
+	it('copies windows across the ring boundary and treats even a one-frame gap as a new capture', () => {
+		const history = new SignalHistory(1);
+		const chunk = { sampleRate: 6, voiceIds: ['x'], frequencies: [1], channels: [new Float32Array([1, 2, 3, 4, 5, 6, 7, 8])] };
+		history.push({ ...chunk, startFrame: 1 });
+		const retained = history.copyWindow('x', 3, 6);
+		expect([...retained]).toEqual([3, 4, 5, 6, 7, 8]);
+		history.push({ ...chunk, startFrame: 10, channels: [new Float32Array([11, 12, 13])] });
+		expect(history.range(['x'])).toEqual({ start: 10, end: 12 });
+		expect(() => history.copyWindow('x', 9, 3)).toThrow(RangeError);
+		expect([...retained]).toEqual([3, 4, 5, 6, 7, 8]);
+	});
 	it('rejects queued old-engine blocks after a source switch', () => {
 		const history = new SignalHistory(1);
 		const chunk = { sampleRate: 8, voiceIds: ['x'], frequencies: [1], channels: [new Float32Array([1, 2, 3, 4])] };

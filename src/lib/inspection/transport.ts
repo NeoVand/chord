@@ -27,12 +27,14 @@ export class InspectionTransport {
 		this.lastTime = now; this.wasVisible = visible;
 		this.activity.update(rms, delta);
 		const moving = visible && !state.frozen && (!state.followSound || this.activity.audible);
+		const motion = state.frozen ? 'frozen' : state.followSound ? this.activity.audible ? 'following' : 'silent' : 'free';
+		const level = state.frozen ? this.frame.level : state.followSound ? this.activity.level : 1;
+		if (!moving && !this.frame.moving && this.frame.motion === motion && this.frame.level === level
+			&& this.frame.audible === this.activity.audible) return this.frame;
 		const time = advanceSweep(this.frame.time, delta, state.speed, !moving);
 		this.frame = {
-			time, delta, progress: (.2 + time) % 1,
-			level: state.frozen ? this.frame.level : state.followSound ? this.activity.level : 1,
-			audible: this.activity.audible, moving,
-			motion: state.frozen ? 'frozen' : state.followSound ? this.activity.audible ? 'following' : 'silent' : 'free'
+			time, delta: moving ? delta : 0, progress: (.2 + time) % 1,
+			level, audible: this.activity.audible, moving, motion
 		};
 		return this.frame;
 	}

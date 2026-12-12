@@ -6,11 +6,9 @@ import { analyseSpectrum, FFT_SIZE } from '../harmony/spectrum';
 
 interface Job { key: string; notes: PlotNote[]; channels: Float32Array[]; sampleRate: number }
 class TestWorker {
-	static current: TestWorker;
 	onmessage: ((event: MessageEvent<{ key: string; voices: VoiceSpectrum[] }>) => void) | null = null;
 	jobs: Job[] = [];
 	terminated = false;
-	constructor() { TestWorker.current = this; }
 	postMessage(job: Job) { this.jobs.push(job); }
 	terminate() { this.terminated = true; }
 	finish(index: number) {
@@ -23,11 +21,13 @@ class TestWorker {
 }
 const note: PlotNote = { id: 'a', midi: 69, frequency: 440, label: 'A4' };
 function setup() {
-	vi.stubGlobal('Worker', TestWorker);
+	const worker = new TestWorker();
+	const startWorker = vi.fn(function () { return worker; });
+	vi.stubGlobal('Worker', startWorker);
 	const state: InspectionState = { notes: [note], mode: 'instrument', active: true, frozen: false, followSound: false, speed: .1 };
 	const update = vi.fn();
 	const session = new InspectionSession({ getState: () => state, getOutputLevel: () => .02, onUpdate: update });
-	return { session, state, worker: TestWorker.current, update };
+	return { session, state, worker, startWorker, update };
 }
 function push(session: InspectionSession, version: number, start = 0, frequency = 440, amplitude = .4) {
 	session.push({ startFrame: start, sampleRate: 48000,
@@ -37,6 +37,16 @@ function push(session: InspectionSession, version: number, start = 0, frequency 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('shared inspection session', () => {
+	it('only loads the spectrum worker when real samples are ready', () => {
+		const { session, state, startWorker } = setup();
+		state.active = false; session.update(0);
+		state.active = true; session.update(10);
+		expect(startWorker).not.toHaveBeenCalled();
+		push(session, 1); session.update(20);
+		push(session, 2, 20000); session.update(30);
+		expect(startWorker).toHaveBeenCalledTimes(1);
+		session.dispose();
+	});
 	it('publishes one aligned PCM window to geometry and FFT without a GPU view', () => {
 		const { session, worker } = setup(); push(session, 1);
 		const frame = session.update(0), signal = frame.signal!;
@@ -125,5 +135,22 @@ describe('shared inspection session', () => {
 		expect(session.frame.transport.time).toBe(frozen.transport.time);
 		expect(session.frame.transport.level).toBe(frozen.transport.level);
 		expect(update).toHaveBeenCalledTimes(2); session.dispose();
+	});
+	it('sleeps through unchanged frames while frozen and still wakes for a replacement capture', () => {
+		const { session, state, worker } = setup();
+		state.frozen = true;
+		push(session, 1); session.update(0); worker.finish(0);
+		const steady = session.update(30);
+		push(session, 1, 20000);
+		expect(session.update(60)).toBe(steady);
+		push(session, 2, 40000);
+		const next = session.update(90);
+		expect(next.signal?.revision).toBeGreaterThan(steady.signal!.revision);
+		expect(next.transport.time).toBe(steady.transport.time);
+		worker.finish(1);
+		const analysed = session.update(120);
+		expect(analysed.spectrum.captureRevision).toBe(next.signal?.revision);
+		expect(session.update(150)).toBe(analysed);
+		session.dispose();
 	});
 });

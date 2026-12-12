@@ -8,7 +8,14 @@ export function simplifyPath(positions: Float32Array, tolerance: number): number
 	if (tolerance <= 0) return Array.from({ length: count }, (_, i) => i);
 	const keep = new Uint8Array(count);
 	keep[0] = keep[count - 1] = 1;
-	const stack = [0, count - 1];
+	const stack: number[] = [];
+	// Bound the work on periodic paths. A global split can otherwise peel off
+	// one cycle at a time when many successive peaks have identical amplitude.
+	for (let start = 0; start < count - 1; start += 1024) {
+		const end = Math.min(start + 1024, count - 1);
+		keep[end] = 1;
+		stack.push(start, end);
+	}
 	const limit = tolerance * tolerance;
 	while (stack.length) {
 		const end = stack.pop()!, start = stack.pop()!;

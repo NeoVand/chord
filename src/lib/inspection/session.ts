@@ -36,7 +36,7 @@ export class InspectionSession {
 	private transport = new InspectionTransport();
 	private animation: number | null = null;
 	private disposed = false;
-	private publishedKey = '';
+	private published = false;
 	frame: InspectionFrame = EMPTY_INSPECTION_FRAME;
 	constructor(private options: InspectionOptions) {}
 	push(chunk: SignalChunk): void { if (!this.disposed) this.capture.history.push(chunk); }
@@ -47,9 +47,15 @@ export class InspectionSession {
 		const signal = this.capture.update(state);
 		const spectrum = this.analysis.read(state.notes, state.mode, state.active, signal, this.capture.status === 'capturing');
 		const transport = this.transport.update(now, this.options.getOutputLevel(), state, visible);
+		const previous = this.frame;
+		if (previous.signal === signal && previous.spectrum === spectrum && previous.captureStatus === this.capture.status
+			&& previous.transport === transport) return previous;
 		this.frame = { signal, spectrum, captureStatus: this.capture.status, transport };
-		const key = `${signal?.revision}/${spectrum.revision}/${this.capture.status}/${transport.audible}/${transport.motion}`;
-		if (key !== this.publishedKey) { this.publishedKey = key; this.options.onUpdate?.(this.frame); }
+		if (!this.published || previous.signal !== signal || previous.spectrum !== spectrum || previous.captureStatus !== this.capture.status
+			|| previous.transport.audible !== transport.audible || previous.transport.motion !== transport.motion) {
+			this.published = true;
+			this.options.onUpdate?.(this.frame);
+		}
 		return this.frame;
 	}
 	start(): void {
@@ -64,7 +70,7 @@ export class InspectionSession {
 	clear(): void { this.capture.clear(); this.analysis.clear(); }
 	/** Pitch glides invalidate PCM while preserving a labelled spectral projection. */
 	retune(): void { this.capture.clear(true); this.analysis.retune(); }
-	recapture(): void { this.capture.recapture(); this.analysis.recapture(); }
+	recapture(): void { this.capture.recapture(); }
 	dispose(): void {
 		this.disposed = true;
 		if (this.animation !== null) cancelAnimationFrame(this.animation);

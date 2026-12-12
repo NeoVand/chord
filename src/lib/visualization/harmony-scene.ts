@@ -113,21 +113,25 @@ export async function createHarmonyScene(canvas: HTMLCanvasElement, options: Har
 	label('NOTE 2', new THREE.Vector3(0, -.7, 3.15), scenes.tuning, NOTE_COLORS[1], .28);
 	label('NOTE 3', new THREE.Vector3(3.15, -.7, 0), scenes.tuning, NOTE_COLORS[2], .28);
 
-	let disposed = false, frame = 0, lastKey = '', lastPair = '', view = '';
+	let disposed = false, frame = 0, lastPair = '', view = '';
+	let visible = false, dirty = true, lastSpectrum = -1, lastTime = -1, lastLevel = -1;
+	let selectedPair: string | null = null;
+	const invalidate = () => { dirty = true; };
+	for (const control of Object.values(controls)) control.addEventListener('change', invalidate);
 	let width = 1, height = 1;
 	let surface: RoughnessSurface | null = null, surfaceKey = '', requestedKey = '', requestTimer: ReturnType<typeof setTimeout> | undefined;
-	let surfaceRevisionSeen = -1;
-	const worker = new Worker(new URL('../harmony/roughness.worker.ts', import.meta.url), { type: 'module' });
-	worker.onmessage = ({ data }: MessageEvent<{ key: string; surface: RoughnessSurface }>) => {
+	let surfaceRevisionSeen = -1, overtoneRevision = -1;
+	let worker: Worker | null = null;
+	function applySurface({ data }: MessageEvent<{ key: string; surface: RoughnessSurface }>) {
 		if (disposed || data.key !== requestedKey) return;
+		dirty = true;
 		surface = data.surface; surfaceKey = data.key;
 		const positions = terrainGeometry.getAttribute('position') as THREE.BufferAttribute;
 		for (let i = 0; i < positions.count; i++) positions.setY(i, heightAt(surface.values[i]));
 		positions.needsUpdate = true; terrainGeometry.computeVertexNormals(); terrainGeometry.computeBoundingSphere();
 		terrain.visible = true; options.onBusy?.(false);
 		canvas.dataset.surfaceRevision = String(Number(canvas.dataset.surfaceRevision ?? 0) + 1);
-	};
-	worker.onerror = () => { options.onBusy?.(false); };
+	}
 	function heightAt(value: number) {
 		if (!surface) return -.6;
 		// Show shape without asserting a universal normalized consonance score.
@@ -174,8 +178,6 @@ export async function createHarmonyScene(canvas: HTMLCanvasElement, options: Har
 				const line = new THREE.Line(ownGeometry(new THREE.BufferGeometry().setFromPoints(points)), connectionMaterials[lane % 3]); dynamic.add(line);
 			}
 		});
-		canvas.dataset.partialCount = String(pickable.length);
-		canvas.dataset.sampleSource = state.spectrum.source;
 		lastPair = '';
 	}
 	function updatePair(state: HarmonySceneState) {
@@ -194,7 +196,11 @@ export async function createHarmonyScene(canvas: HTMLCanvasElement, options: Har
 		}
 	}
 	function requestSurface(state: HarmonySceneState) {
-		if (state.notes.length < 3) { terrain.visible = marker.visible = markerHalo.visible = equalMarker.visible = false; return; }
+		if (state.notes.length < 3) {
+			terrain.visible = marker.visible = markerHalo.visible = equalMarker.visible = false;
+			clearTimeout(requestTimer); requestedKey = ''; options.onBusy?.(false);
+			return;
+		}
 		marker.visible = markerHalo.visible = equalMarker.visible = true;
 		const voices: VoiceSpectrum[] = state.spectrum.voices.map((voice, lane) => {
 			const offset = lane === 1 || lane === 2 ? centsOffset(voice.note) : 0;
@@ -202,12 +208,26 @@ export async function createHarmonyScene(canvas: HTMLCanvasElement, options: Har
 		});
 		// Normalize out the two live tuning axes so pointer moves only move the marker.
 		const key = voices.map((voice) => `${voice.id}:${voice.partials.map((partial) => `${partial.frequency.toFixed(1)},${partial.amplitude.toFixed(3)}`).join(';')}`).join('|');
-		if (key === surfaceKey || key === requestedKey) return;
+		if (key === surfaceKey) {
+			clearTimeout(requestTimer); requestedKey = key;
+			terrain.visible = true; options.onBusy?.(false);
+			return;
+		}
+		if (key === requestedKey) return;
 		requestedKey = key; clearTimeout(requestTimer); options.onBusy?.(true);
-		requestTimer = setTimeout(() => worker.postMessage({ key, voices }), 100);
+		if (!worker) {
+			worker = new Worker(new URL('../harmony/roughness.worker.ts', import.meta.url), { type: 'module' });
+			worker.onmessage = applySurface;
+			worker.onerror = () => { options.onBusy?.(false); };
+		}
+		requestTimer = setTimeout(() => worker?.postMessage({ key, voices }), surface ? 70 : 0);
 	}
 	function resize() {
-		const rect = canvas.getBoundingClientRect(); width = Math.max(1, rect.width); height = Math.max(1, rect.height);
+		const rect = canvas.getBoundingClientRect();
+		visible = rect.width > 0 && rect.height > 0;
+		dirty = true;
+		if (!visible || rect.width === width && rect.height === height) return;
+		width = rect.width; height = rect.height;
 		renderer.setSize(width, height, false);
 		const aspect = width / height;
 		const halfHeight = Math.max(5.8, 5.8 / aspect);
@@ -217,6 +237,7 @@ export async function createHarmonyScene(canvas: HTMLCanvasElement, options: Har
 	}
 	const observer = new ResizeObserver(resize); observer.observe(canvas); resize();
 	function fit() {
+		dirty = true;
 		const current = options.getState().view;
 		if (current === 'overtones') { cameras.overtones.zoom = 1; cameras.overtones.position.set(0, 0, 15); controls.overtones.target.set(0, 0, 0); cameras.overtones.updateProjectionMatrix(); }
 		else { cameras.tuning.position.set(7.4, 6.2, 7.8); controls.tuning.target.set(0, .25, 0); }
@@ -258,47 +279,71 @@ export async function createHarmonyScene(canvas: HTMLCanvasElement, options: Har
 	function animate() {
 		if (disposed) return;
 		frame = requestAnimationFrame(animate);
-		if (document.hidden || !canvas.offsetWidth || !canvas.offsetHeight) return;
-		const inspection = options.getInspection();
-		const state = { ...options.getState(), spectrum: inspection.spectrum };
-		const { transport } = inspection;
-		if (view !== state.view) { view = state.view; controls.overtones.enabled = view === 'overtones'; controls.tuning.enabled = view === 'tuning'; }
-		const key = `${state.spectrum.revision}/${state.notes.map((note) => note.frequency).join('/')}`;
-		if (key !== lastKey) { lastKey = key; buildOvertones(state); }
+		if (document.hidden || !visible) return;
+		const { spectrum, transport } = options.getInspection();
+		const state = options.getState();
+		if (view !== state.view) {
+			view = state.view;
+			controls.overtones.enabled = view === 'overtones';
+			controls.tuning.enabled = view === 'tuning';
+			canvas.dataset.view = view;
+			dirty = true;
+		}
+		if (spectrum.revision !== lastSpectrum) {
+			canvas.dataset.captureRevision = String(spectrum.captureRevision ?? 0);
+			canvas.dataset.partialCount = String(spectrum.voices.reduce((sum, voice) => sum + voice.partials.length, 0));
+			canvas.dataset.sampleSource = spectrum.source;
+			lastSpectrum = spectrum.revision;
+			dirty = true;
+		}
+		if (canvas.dataset.motionState !== transport.motion) { canvas.dataset.motionState = transport.motion; dirty = true; }
+		const clockChanged = transport.time !== lastTime;
+		if (clockChanged) { lastTime = transport.time; canvas.dataset.visualFrame = lastTime.toFixed(6); }
 		const envelope = transport.level;
-		for (const material of glowMaterials) material.opacity = .27 + envelope * .3;
+		if (Math.abs(lastLevel - envelope) > .005 || envelope === 0 && lastLevel !== 0) {
+			lastLevel = envelope;
+			for (const material of glowMaterials) material.opacity = .27 + envelope * .3;
+			dirty = true;
+		}
+		// Static captures and tuning surfaces need no draw calls until a camera,
+		// control, worker result or the visible beat marker changes.
+		if (!dirty && selectedPair === state.selectedPair && !(view === 'overtones' && pairPath && clockChanged)) return;
+		selectedPair = state.selectedPair;
 		if (view === 'overtones') {
+			if (overtoneRevision !== spectrum.revision) {
+				overtoneRevision = spectrum.revision;
+				buildOvertones({ ...state, spectrum });
+			}
 			updatePair(state);
 			travelling.visible = travellingHalo.visible = Boolean(pairPath) && (!state.followSound || transport.audible || state.frozen);
 			if (pairPath) {
 				const pair = pairs.find((candidate) => candidate.id === state.selectedPair) ?? pairs[0];
 				const beatPhase = transport.time * (pair?.beatHz ?? 0);
-				travelling.position.copy(pairPath.getPoint(beatPhase % 1)); travellingHalo.position.copy(travelling.position);
+				pairPath.getPoint(beatPhase % 1, travelling.position); travellingHalo.position.copy(travelling.position);
 				pairMaterial.opacity = .35 + .3 * (.5 + .5 * Math.cos(TAU * beatPhase)) * envelope;
 			}
 		} else {
-			if (surfaceRevisionSeen !== state.spectrum.revision) { surfaceRevisionSeen = state.spectrum.revision; requestSurface(state); }
+			if (surfaceRevisionSeen !== spectrum.revision) { surfaceRevisionSeen = spectrum.revision; requestSurface({ ...state, spectrum }); }
 			if (state.notes.length >= 3) {
 				const x = centsOffset(state.notes[1]) / 20, z = centsOffset(state.notes[2]) / 20;
 				marker.position.set(x, sampleHeight(x, z) + .08, z); markerHalo.position.copy(marker.position);
 				equalMarker.position.set(0, sampleHeight(0, 0) + .04, 0);
 			}
 		}
-		canvas.dataset.visualFrame = transport.time.toFixed(6);
-		canvas.dataset.motionState = transport.motion;
-		canvas.dataset.captureRevision = String(state.spectrum.captureRevision ?? 0);
-		canvas.dataset.view = state.view;
-		controls[state.view].update(); renderer.render(scenes[state.view], cameras[state.view]);
+		dirty = false;
+		renderer.render(scenes[state.view], cameras[state.view]);
 	}
 	frame = requestAnimationFrame(animate);
 	return {
 		fit,
 		zoom(factor) {
+			dirty = true;
 			if (options.getState().view === 'overtones') { cameras.overtones.zoom = THREE.MathUtils.clamp(cameras.overtones.zoom * factor, .4, 18); cameras.overtones.updateProjectionMatrix(); }
 			else { const direction = cameras.tuning.position.clone().sub(controls.tuning.target); direction.setLength(THREE.MathUtils.clamp(direction.length() / factor, 2, 28)); cameras.tuning.position.copy(controls.tuning.target).add(direction); }
+			controls[options.getState().view].update();
 		},
 		dispose() {
-			disposed = true; cancelAnimationFrame(frame); clearTimeout(requestTimer); worker.terminate(); observer.disconnect();
+			disposed = true; cancelAnimationFrame(frame); clearTimeout(requestTimer); worker?.terminate(); observer.disconnect();
 			canvas.removeEventListener('pointerdown', down, true); canvas.removeEventListener('pointermove', move, true); canvas.removeEventListener('pointerup', up, true); canvas.removeEventListener('pointercancel', up, true);
 			for (const control of Object.values(controls)) control.dispose();
 			for (const geometry of geometries) geometry.dispose(); for (const material of materials) material.dispose(); for (const texture of textures) texture.dispose(); renderer.dispose();
