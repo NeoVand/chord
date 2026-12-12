@@ -170,12 +170,12 @@ export async function createHarmonyScene(canvas: HTMLCanvasElement, options: Har
 				const position = spiralPosition(partial.frequency); position.z = lane * .025;
 				pointMap.set(partial.id, position); points.push(position);
 				const strength = Math.sqrt(partial.amplitude / max);
-				const point = new THREE.Mesh(sphere, coreMaterials[lane % 3]); point.position.copy(position); point.scale.setScalar(.027 + strength * .052);
+				const point = new THREE.Mesh(sphere, coreMaterials[lane % palette.length]); point.position.copy(position); point.scale.setScalar(.027 + strength * .052);
 				point.userData.partial = partial.id; dynamic.add(point); pickable.push(point);
-				const halo = new THREE.Sprite(glowMaterials[lane % 3]); halo.position.copy(position); halo.scale.setScalar(.18 + strength * .44); dynamic.add(halo);
+				const halo = new THREE.Sprite(glowMaterials[lane % palette.length]); halo.position.copy(position); halo.scale.setScalar(.18 + strength * .44); dynamic.add(halo);
 			});
 			if (points.length > 1) {
-				const line = new THREE.Line(ownGeometry(new THREE.BufferGeometry().setFromPoints(points)), connectionMaterials[lane % 3]); dynamic.add(line);
+				const line = new THREE.Line(ownGeometry(new THREE.BufferGeometry().setFromPoints(points)), connectionMaterials[lane % palette.length]); dynamic.add(line);
 			}
 		});
 		lastPair = '';

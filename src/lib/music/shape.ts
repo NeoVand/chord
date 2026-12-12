@@ -1,4 +1,4 @@
-import { FIFTHS, INTERVALS, NOTE_NAMES, scaleNames, scaleNotes } from './theory';
+import { FIFTHS, INTERVALS, NOTE_NAMES, NOTE_COLORS, scaleNames, scaleNotes } from './theory';
 
 export const forms = [
 	{ id: 'major', name: 'Major', suffix: '', steps: [0, 4, 7], degrees: [1, 3, 5] },
@@ -20,8 +20,7 @@ export const forms = [
 ];
 export type Form = (typeof forms)[number];
 export const pitch = (n: number) => ((n % 12) + 12) % 12;
-export const voiceColor = (index: number) =>
-	['#65edcb', '#ffa176', '#bd9bff', '#f4d36c', '#74bafa', '#f093bd', '#b6ea79', '#ffa36e'][index % 8];
+export const voiceColor = (index: number) => NOTE_COLORS[index % NOTE_COLORS.length];
 export const keyName = (n: number) => FIFTHS.find((k) => k.root === pitch(n))!.label;
 export function inKey(n: number, key: number, scale: string) {
 	const i = scaleNotes(key, scale).indexOf(pitch(n));
@@ -112,6 +111,27 @@ export function describe(notes: readonly number[], key = 0, scale = 'major', pre
 	};
 }
 export type Description = ReturnType<typeof describe>;
+/** A change of quality should move the affected voices, including octave doublings.
+ * An inversion instead rotates the bass while keeping the original register nearby. */
+export function revoice(notes: readonly number[], chord: Description, form: Form, inversion: number) {
+	const { root, form: source } = chord;
+	if (source && inversion === chord.inversion && source.steps.length === form.steps.length) {
+		const adjusted = notes.map((n) => {
+			const slot = source.steps.findIndex((s) => pitch(s) === pitch(n - root));
+			return n + form.steps[slot] - source.steps[slot];
+		});
+		if (adjusted.every((n) => n >= 0 && n <= 127)) return adjusted;
+	}
+	const bass = Math.min(...notes);
+	const anchor = bass - (source?.steps[chord.inversion] ?? 0);
+	const result = voiceForm(root, form, inversion);
+	const shift = anchor + form.steps[inversion % form.steps.length] - result[0];
+	const voiced = result.map((n) => n + shift);
+	while (Math.min(...voiced) < 0) voiced.forEach((n, i) => (voiced[i] = n + 12));
+	while (Math.max(...voiced) > 127) voiced.forEach((n, i) => (voiced[i] = n - 12));
+	return voiced;
+}
+
 /** Keep each physical voice in its register when moving across the B/C seam. */
 export function movePitch(notes: readonly number[], index: number, delta: number) {
 	return notes.map((n, i) => (i === index ? Math.min(127, Math.max(0, n + delta)) : n));

@@ -14,6 +14,21 @@ function push(capture: StableCapture, start: number, count: number, version = 1,
 }
 
 describe('complete fixed signal captures', () => {
+	it('finishes pending recapture with the last complete take, never a stale source or pitch', () => {
+		const capture = new StableCapture();
+		expect(capture.finish(state)).toBe(false);
+		push(capture, 0, 8192);
+		const first = capture.update(state);
+		capture.recapture();
+		expect(capture.finish(state)).toBe(true);
+		expect(capture.update(state)).toBe(first);
+		expect(capture.status).toBe('ready');
+		capture.clear(true);
+		const changed = state.notes.map((n) => ({ ...n, frequency: n.frequency + 1 }));
+		expect(capture.finish({ ...state, notes: changed })).toBe(false);
+		expect(capture.update({ ...state, notes: changed, active: false })?.preview).toBe(true);
+		expect(capture.finish(state)).toBe(false);
+	});
 	it('publishes no partial path, then stays unchanged as the ring buffer wraps', () => {
 		const capture = new StableCapture();
 		push(capture, 0, 1024);

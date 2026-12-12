@@ -70,6 +70,11 @@ export class InspectionSession {
 	clear(): void { this.capture.clear(); this.analysis.clear(); }
 	/** Pitch glides invalidate PCM while preserving a labelled spectral projection. */
 	retune(): void { this.capture.clear(true); this.analysis.retune(); }
+	finish(): boolean {
+		const complete = this.capture.finish(this.options.getState());
+		if (!complete) this.analysis.clear();
+		return complete;
+	}
 	recapture(): void { this.capture.recapture(); }
 	dispose(): void {
 		this.disposed = true;

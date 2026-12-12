@@ -1,5 +1,5 @@
 /** Adapted from MIDI Lab's harmony.ts: circle ordering, spelling, and triad construction. */
-export const NOTE_COLORS = ['#65edcb', '#ffa176', '#bd9bff'];
+export const NOTE_COLORS = ['#65edcb', '#ffa176', '#bd9bff','#f4d36c','#74bafa','#f093bd','#b6ea79','#ffa36e'];
 export const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 export const FIFTHS = [
 	{ root: 0, label: 'C', minor: 'Am' }, { root: 7, label: 'G', minor: 'Em' },
@@ -53,7 +53,9 @@ export function chordNotes(root: number, quality = 'major', octave = 3): number[
 /** Spell each degree with its proper letter, retaining E♯ in F♯ major, etc. */
 export function scaleNames(root: number, scaleId: string): string[] {
 	const scale = SCALES.find((s) => s.id === scaleId) ?? SCALES[0];
-	const tonic = FIFTHS.find((key) => key.root === mod(root))?.label ?? 'C';
+	const tonic = scaleId.includes('minor')
+		? FIFTHS.find((key) => key.root === mod(root + 3))!.minor.slice(0, -1)
+		: FIFTHS.find((key) => key.root === mod(root))?.label ?? 'C';
 	const letters = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
 	const natural = [0, 2, 4, 5, 7, 9, 11];
 	const start = letters.indexOf(tonic[0]);

@@ -5,6 +5,7 @@ describe('musical selections', () => {
 	it('preserves MIDI Lab circle order and enharmonic spellings', () => {
 		expect(FIFTHS.map((k) => k.root)).toEqual([0, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5]);
 		expect(scaleNames(1, 'major')).toEqual(['D♭', 'E♭', 'F', 'G♭', 'A♭', 'B♭', 'C']);
+		expect(scaleNames(3, 'minor')).toEqual(['D♯', 'E♯', 'F♯', 'G♯', 'A♯', 'B', 'C♯']);
 		expect(scaleNames(6, 'major')).toContain('E♯');
 	});
 	it('builds actual major and natural minor triads', () => {

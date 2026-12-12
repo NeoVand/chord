@@ -119,6 +119,21 @@ export class StableCapture {
 		return this.snapshot;
 	}
 
+	/** Settle a released selection without waiting for audio that can no longer arrive. */
+	finish({ notes, mode }: Pick<CaptureState, 'notes' | 'mode'>): boolean {
+		const saved = this.snapshot;
+		if (!saved || saved.preview || saved.mode !== mode || saved.notes.length !== notes.length ||
+			!notes.every((n, i) => saved.notes[i].id === n.id && saved.notes[i].frequency === n.frequency)) {
+			this.clear();
+			return false;
+		}
+		this.history.invalidate();
+		this.historyRevision = this.history.generationRevision;
+		this.pending = false;
+		this.status = 'ready';
+		return true;
+	}
+
 	recapture(): void {
 		this.pending = true;
 		this.start = this.history.latestFrame;
